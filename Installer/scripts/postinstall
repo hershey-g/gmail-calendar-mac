@@ -1,0 +1,14 @@
+#!/bin/bash
+# Reopen whatever was running before the update, as the logged-in user.
+CU=$(/usr/bin/stat -f%Su /dev/console)
+CUID=$(/usr/bin/id -u "$CU" 2>/dev/null || echo "")
+for pair in "MailForGmail:Mail for Gmail" "CalendarForGoogle:Calendar for Google"; do
+  exe="${pair%%:*}"; app="${pair#*:}"
+  if [ -f "/tmp/.hgapps-reopen-$exe" ]; then
+    /bin/rm -f "/tmp/.hgapps-reopen-$exe"
+    if [ -n "$CUID" ]; then
+      /bin/launchctl asuser "$CUID" /usr/bin/sudo -u "$CU" /usr/bin/open -a "/Applications/$app.app" || true
+    fi
+  fi
+done
+exit 0

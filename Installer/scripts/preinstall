@@ -1,0 +1,11 @@
+#!/bin/bash
+# Close running copies so the update can replace them; remember which to reopen.
+for pair in "MailForGmail:Mail for Gmail" "CalendarForGoogle:Calendar for Google"; do
+  exe="${pair%%:*}"; app="${pair#*:}"
+  if /usr/bin/pgrep -x "$exe" >/dev/null 2>&1; then
+    /usr/bin/touch "/tmp/.hgapps-reopen-$exe"
+    /usr/bin/pkill -x "$exe" || true
+  fi
+done
+sleep 1
+exit 0

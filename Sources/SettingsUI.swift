@@ -1,0 +1,308 @@
+import SwiftUI
+import ServiceManagement
+import UserNotifications
+
+let projectPage = URL(string: "https://hersheyg.com/tools/mail-calendar-for-google?ref=mail-calendar-app")!
+/// "Built by Hersheyg" always opens the home page, so people can see who built it.
+let authorPage = URL(string: "https://hersheyg.com/?ref=mail-calendar-app")!
+let sourcePage = URL(string: "https://github.com/hershey-g/gmail-calendar-mac")!
+
+// MARK: - Settings window
+
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            AccountsSettings()
+                .tabItem { Label("Accounts", systemImage: "person.2") }
+            if Service.current == .calendar {
+                RemindersSettings()
+                    .tabItem { Label("Reminders", systemImage: "bell") }
+            }
+            GeneralSettings()
+                .tabItem { Label("General", systemImage: "gearshape") }
+        }
+        .frame(width: 540, height: 440)
+    }
+}
+
+struct AccountsSettings: View {
+    @ObservedObject private var store = AccountStore.shared
+    @State private var newEmail = ""
+    @State private var newLabel = ""
+    @State private var removing: Account?
+
+    var body: some View {
+        Form {
+            Section {
+                if store.accounts.isEmpty {
+                    Text("No accounts yet. Add one below.").foregroundStyle(.secondary)
+                }
+                ForEach(store.accounts) { a in
+                    AccountRow(account: a) { removing = a }
+                }
+            } header: {
+                Text("Accounts")
+            } footer: {
+                Text("\(Service.mail.appName) and \(Service.calendar.appName) share this list. Each app signs in to Google on its own.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Add an account") {
+                TextField("Email", text: $newEmail, prompt: Text("you@example.com"))
+                TextField("Label", text: $newLabel, prompt: Text("Optional, like Work or Personal"))
+                HStack {
+                    Spacer()
+                    Button("Add Account", action: add)
+                        .disabled(!newEmail.contains("@"))
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog("Remove \(removing?.email ?? "")?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }
+        )) {
+            Button("Remove Account", role: .destructive) {
+                if let a = removing { store.remove(a.id) }
+                removing = nil
+            }
+        } message: {
+            Text("This signs it out of both apps on this Mac. Nothing changes in your Google account.")
+        }
+    }
+
+    private func add() {
+        if store.add(email: newEmail, label: newLabel) != nil {
+            newEmail = ""; newLabel = ""
+        }
+    }
+}
+
+struct AccountRow: View {
+    let account: Account
+    let onRemove: () -> Void
+    @State private var label: String
+
+    init(account: Account, onRemove: @escaping () -> Void) {
+        self.account = account
+        self.onRemove = onRemove
+        _label = State(initialValue: account.label)
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                TextField("Label", text: $label)
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .font(.body.weight(.medium))
+                    .onSubmit(saveLabel)
+                    .onChange(of: label) { _, _ in saveLabel() }
+                Text(account.email.lowercased())
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if Service.current == .mail {
+                Picker("Alerts", selection: Binding(
+                    get: { account.alerts },
+                    set: { var a = account; a.alerts = $0; AccountStore.shared.update(a) }
+                )) {
+                    ForEach(AlertMode.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 150)
+                .help("Which new mail gets a notification")
+            }
+            Button(action: onRemove) {
+                Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Remove account")
+        }
+    }
+
+    private func saveLabel() {
+        let t = label.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty, t != account.label else { return }
+        var a = account; a.label = t
+        AccountStore.shared.update(a)
+    }
+}
+
+struct RemindersSettings: View {
+    @AppStorage("reminderLead") private var lead = 5
+    @AppStorage("reminderAtStart") private var atStart = true
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Remind me", selection: $lead) {
+                    Text("Off").tag(0)
+                    ForEach([1, 2, 5, 10, 15, 30], id: \.self) { m in
+                        Text("\(m) minute\(m == 1 ? "" : "s") before").tag(m)
+                    }
+                }
+                Toggle("Also remind me when it starts", isOn: $atStart)
+            } header: {
+                Text("Meeting reminders")
+            } footer: {
+                Text("Covers meetings on every account signed in here, skipping all-day events and ones you declined. Meetings with a Zoom link get a Join Zoom button.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct GeneralSettings: View {
+    @State private var launchAtLogin = LoginItem.isEnabled
+    @AppStorage("autoUpdate") private var autoUpdate = true
+    @State private var checking = false
+    @State private var notificationsOn = true
+
+    var body: some View {
+        Form {
+            if !notificationsOn {
+                Section {
+                    HStack {
+                        Label(Service.current == .mail ? "Notifications are off, so new mail won't alert you."
+                                                       : "Notifications are off, so meeting reminders won't show.",
+                              systemImage: "bell.slash")
+                        Spacer()
+                        Button("Turn On…") { Notifs.openSettings() }
+                    }
+                }
+            }
+            Section {
+                Toggle("Open at login", isOn: $launchAtLogin)
+                    .onChange(of: launchAtLogin) { _, on in
+                        LoginItem.set(on)
+                        if LoginItem.isEnabled != on { launchAtLogin = LoginItem.isEnabled }
+                    }
+            }
+            Section("Updates") {
+                Toggle("Check for updates automatically", isOn: $autoUpdate)
+                HStack {
+                    Text("Version \(Updater.currentVersion)").foregroundStyle(.secondary)
+                    Spacer()
+                    Button(checking ? "Checking…" : "Check Now") {
+                        checking = true
+                        Task { await Updater.shared.check(silent: false); checking = false }
+                    }
+                    .disabled(checking)
+                }
+            }
+            Section {
+                HStack {
+                    Link("Built by Hersheyg", destination: authorPage)
+                    Spacer()
+                    Link("hersheyg.com", destination: authorPage)
+                }
+                Link("About this app", destination: projectPage)
+                Link("Source code on GitHub", destination: sourcePage)
+            } footer: {
+                Text("Free and open source. Not affiliated with Google. Gmail and Google Calendar are trademarks of Google LLC.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .task { notificationsOn = await Notifs.isOn() }
+    }
+}
+
+// MARK: - Notification permission
+
+@MainActor
+enum Notifs {
+    static func isOn() async -> Bool {
+        let s = await UNUserNotificationCenter.current().notificationSettings()
+        return s.authorizationStatus == .authorized || s.authorizationStatus == .provisional
+    }
+
+    static func openSettings() {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)")!)
+    }
+
+    /// The whole point of these apps is alerts, so say so plainly when macOS has them turned off.
+    static func warnIfOff() async {
+        guard await !isOn(), !UserDefaults.standard.bool(forKey: "notifWarningMuted") else { return }
+        let a = NSAlert()
+        a.messageText = "Notifications are off for \(Service.current.appName)"
+        a.informativeText = Service.current == .mail
+            ? "New mail won't alert you until you allow notifications in System Settings."
+            : "Meeting reminders won't show until you allow notifications in System Settings."
+        a.addButton(withTitle: "Open Notification Settings")
+        a.addButton(withTitle: "Not Now")
+        a.showsSuppressionButton = true
+        a.suppressionButton?.title = "Don't ask again"
+        NSApp.activate()
+        if a.runModal() == .alertFirstButtonReturn { openSettings() }
+        if a.suppressionButton?.state == .on { UserDefaults.standard.set(true, forKey: "notifWarningMuted") }
+    }
+}
+
+// MARK: - First run
+
+struct AddAccountView: View {
+    @State private var email = ""
+    @State private var label = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 104, height: 104)
+            Text("Add your Google account")
+                .font(.title2.weight(.semibold))
+            Text("Sign-in goes straight to Google. Add more accounts any time in Settings.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 340)
+            VStack(spacing: 10) {
+                TextField("you@example.com", text: $email)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($focused)
+                    .onSubmit(add)
+                TextField("Label, like Work or Personal (optional)", text: $label)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(add)
+            }
+            .frame(width: 320)
+            .padding(.top, 4)
+            Button("Continue", action: add)
+                .keyboardShortcut(.defaultAction)
+                .controlSize(.large)
+                .disabled(!email.contains("@"))
+            Link("Built by Hersheyg", destination: authorPage)
+                .help("hersheyg.com")
+                .font(.footnote)
+                .foregroundStyle(.tertiary)
+                .padding(.top, 18)
+        }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { focused = true }
+    }
+
+    private func add() {
+        guard let a = AccountStore.shared.add(email: email, label: label) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { AppModel.shared.select(a.id) }
+    }
+}
+
+// MARK: - Login item
+
+@MainActor
+enum LoginItem {
+    static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
+    static func set(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("Login item change failed: \(error)")
+        }
+    }
+}
