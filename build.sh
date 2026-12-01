@@ -26,11 +26,12 @@ done
 
 #       name                   exec (max 15 chars) bundle id                 url scheme  icon
 if [ $FLAVOR = public ]; then
-  SUITE=com.hersheyg.mailroom.shared; UPDATES=true
+  SUITE=com.hersheyg.mailroom.shared; UPDATES=true; SEPARATE=false
   MAIL=("Mailroom"             Mailroom           com.hersheyg.mailroom      mailroom    mailroom)
   CAL=("Dayroom"               Dayroom            com.hersheyg.dayroom       dayroom     dayroom)
 else
   SUITE=com.hersheyg.personalapps; UPDATES=false   # personal copies never pull the public installer
+  SEPARATE=true                                     # personal: Gmail and Google Calendar are separate apps
   MAIL=("Gmail"                Gmail              com.hersheyg.gmail         hgmail      mail)
   CAL=("Google Calendar"       GoogleCalendar     com.hersheyg.calendar      hgcalendar  calendar)
 fi
@@ -82,7 +83,7 @@ bundle() {  # role, then self: name exec id scheme icon, then sibling: name id s
   sed -e "s/__ID__/$id/g" -e "s/__NAME__/$name/g" -e "s/__EXEC__/$exe/g" -e "s/__SERVICE__/$svc/g" \
       -e "s/__SCHEME__/$scheme/g" -e "s/__SIBNAME__/$sibname/g" -e "s/__SIBID__/$sibid/g" \
       -e "s/__SIBSCHEME__/$sibscheme/g" -e "s/__SUITE__/$SUITE/g" -e "s/__VERSION__/$VERSION/g" \
-      -e "s/__BUILD__/$BUILD/g" -e "s/__UPDATES__/$updates/g" -e "s/__ICON__/$icon/g" Resources/Info.plist > "$app/Contents/Info.plist"
+      -e "s/__BUILD__/$BUILD/g" -e "s/__UPDATES__/$updates/g" -e "s/__ICON__/$icon/g" -e "s/__SEPARATE__/$SEPARATE/g" Resources/Info.plist > "$app/Contents/Info.plist"
   make_icns "$icon"
   cp "build/icons/$icon.icns" "$app/Contents/Resources/AppIcon.icns"
   if [ -n "$APP_SIGN" ]; then
@@ -93,7 +94,7 @@ bundle() {  # role, then self: name exec id scheme icon, then sibling: name id s
 }
 # Calendar app first (signed), then embedded in the mail app before the mail app is signed.
 bundle calendar "${CAL[@]}"  "${MAIL[0]}" "${MAIL[2]}" "${MAIL[3]}" "$OUT"
-EMBED="$OUT/${MAIL[0]}.app/Contents/Library/Calendar"
+EMBED="$OUT/${MAIL[0]}.app/Contents/Helpers"   # a nested-code location codesign seals as code
 mkdir -p "$EMBED"
 ditto "$OUT/${CAL[0]}.app" "$EMBED/${CAL[0]}.app"
 bundle mail     "${MAIL[@]}" "${CAL[0]}"  "${CAL[2]}"  "${CAL[3]}" "$OUT"

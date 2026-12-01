@@ -36,6 +36,7 @@ struct AccountsSettings: View {
     @State private var newEmail = ""
     @State private var newLabel = ""
     @State private var newProvider: Provider = .google
+    @State private var providerPicked = false
     @State private var removing: Account?
 
     var body: some View {
@@ -56,8 +57,10 @@ struct AccountsSettings: View {
 
             Section("Add an account") {
                 TextField("Email", text: $newEmail, prompt: Text("you@example.com"))
-                    .onChange(of: newEmail) { _, e in if let g = Provider.guess(for: e) { newProvider = g } }
-                Picker("Type", selection: $newProvider) {
+                    .onChange(of: newEmail) { _, e in
+                        if !providerPicked { newProvider = Provider.guess(for: e) ?? .google }
+                    }
+                Picker("Type", selection: Binding(get: { newProvider }, set: { newProvider = $0; providerPicked = true })) {
                     ForEach(Provider.allCases) { Text($0.title).tag($0) }
                 }
                 TextField("Label", text: $newLabel, prompt: Text("Optional, like Work or Personal"))
@@ -78,13 +81,13 @@ struct AccountsSettings: View {
                 removing = nil
             }
         } message: {
-            Text("This signs it out of both apps on this Mac. Nothing changes in your Google account.")
+            Text("This signs it out on this Mac. Nothing changes in your \(removing?.provider.isMicrosoft == true ? "Microsoft" : "Google") account.")
         }
     }
 
     private func add() {
         if store.add(email: newEmail, label: newLabel, provider: newProvider) != nil {
-            newEmail = ""; newLabel = ""
+            newEmail = ""; newLabel = ""; providerPicked = false; newProvider = .google
         }
     }
 }
@@ -159,7 +162,7 @@ struct RemindersSettings: View {
             } header: {
                 Text("Meeting reminders")
             } footer: {
-                Text("Covers meetings on every account signed in here, skipping all-day events and ones you declined. Meetings with a Zoom link get a Join Zoom button.")
+                Text("Covers meetings on every account signed in here, skipping all-day events and ones you declined. Meetings with a Zoom, Teams or Meet link get a Join button.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -279,6 +282,7 @@ struct AddAccountView: View {
     @State private var email = ""
     @State private var label = ""
     @State private var provider: Provider = .google
+    @State private var providerPicked = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -297,8 +301,8 @@ struct AddAccountView: View {
                     .textFieldStyle(.roundedBorder)
                     .focused($focused)
                     .onSubmit(add)
-                    .onChange(of: email) { _, e in if let g = Provider.guess(for: e) { provider = g } }
-                Picker("", selection: $provider) {
+                    .onChange(of: email) { _, e in if !providerPicked { provider = Provider.guess(for: e) ?? .google } }
+                Picker("", selection: Binding(get: { provider }, set: { provider = $0; providerPicked = true })) {
                     ForEach(Provider.allCases) { Text($0.title).tag($0) }
                 }
                 .labelsHidden()

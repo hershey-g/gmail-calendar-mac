@@ -337,12 +337,13 @@ final class WebExtensionsHost: NSObject, ObservableObject {
 @MainActor
 final class WebExtensionsEngine: NSObject, WKWebExtensionControllerDelegate {
     /// Hosts every extension may use without asking: the mail and calendar sites this app shows.
+    /// Exactly these hosts, https only. Never sign-in pages, Drive, Docs or the rest of google.com / office.com.
     static let trustedPatterns = [
-        "*://mail.google.com/*", "*://calendar.google.com/*", "*://*.google.com/*",
-        "*://outlook.office.com/*", "*://outlook.office365.com/*", "*://outlook.live.com/*", "*://*.office.com/*",
+        "https://mail.google.com/*", "https://calendar.google.com/*",
+        "https://outlook.office.com/*", "https://outlook.office365.com/*", "https://outlook.live.com/*",
     ]
-    private static let trustedHosts = ["mail.google.com", "calendar.google.com", "google.com",
-                                       "outlook.office.com", "outlook.office365.com", "outlook.live.com", "office.com"]
+    private static let trustedHosts: Set<String> = ["mail.google.com", "calendar.google.com",
+                                                    "outlook.office.com", "outlook.office365.com", "outlook.live.com"]
 
     static func toolbarID(for recordID: String) -> NSToolbarItem.Identifier { .init("webext." + recordID) }
     static func recordID(for id: NSToolbarItem.Identifier) -> String? {
@@ -464,10 +465,10 @@ final class WebExtensionsEngine: NSObject, WKWebExtensionControllerDelegate {
 
     // MARK: Permissions
 
+    /// Exact host match only. A wildcard like "*.google.com" is not trusted and gets a prompt.
     private static func isTrusted(host h: String?) -> Bool {
-        guard var h = h?.lowercased(), !h.isEmpty else { return false }
-        if h.hasPrefix("*.") { h.removeFirst(2) }
-        return trustedHosts.contains { h == $0 || h.hasSuffix("." + $0) }
+        guard let h = h?.lowercased(), !h.isEmpty else { return false }
+        return trustedHosts.contains(h)
     }
 
     /// True when the pattern only covers mail and calendar hosts.
@@ -1209,6 +1210,7 @@ enum WebExtensionImporter {
                 }
                 try unzip(zip, to: dest)
             }
+            try rejectLinks(in: dest)
             guard let folder = manifestFolder(in: dest) else {
                 throw LoadError("No manifest.json found in this extension.")
             }
@@ -1247,10 +1249,25 @@ enum WebExtensionImporter {
         return Data(bytes[start...])
     }
 
+    /// An extension must be plain files inside its own folder: no symlinks, nothing resolving outside it.
+    private static func rejectLinks(in dir: URL) throws {
+        let root = dir.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isSymbolicLinkKey]) else { return }
+        for case let u as URL in e {
+            if (try? u.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+                throw LoadError("This extension contains links to files outside it, so it wasn't added.")
+            }
+            if !u.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(root) {
+                throw LoadError("This extension points outside its folder, so it wasn't added.")
+            }
+        }
+    }
+
+    /// bsdtar refuses ".." and absolute paths and won't write through symlinks.
     private static func unzip(_ zip: URL, to dest: URL) throws {
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        p.arguments = ["-x", "-k", zip.path, dest.path]
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/bsdtar")
+        p.arguments = ["-x", "-f", zip.path, "-C", dest.path]
         let err = Pipe()
         p.standardError = err
         p.standardOutput = FileHandle.nullDevice
@@ -1258,7 +1275,7 @@ enum WebExtensionImporter {
         p.waitUntilExit()
         guard p.terminationStatus == 0 else {
             let msg = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            NSLog("Web extensions: ditto failed: \(msg)")
+            NSLog("Web extensions: unzip failed: \(msg)")
             throw LoadError("Couldn't unzip this file.")
         }
     }

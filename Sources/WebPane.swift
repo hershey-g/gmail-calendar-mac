@@ -3,15 +3,16 @@ import WebKit
 
 /// Shared config: Safari-style user agent so Google and Microsoft sign-in treat this like Safari.
 @MainActor
-func makeConfiguration(store: WKWebsiteDataStore, account: Account) -> WKWebViewConfiguration {
+func makeConfiguration(store: WKWebsiteDataStore, account: Account, service: Service) -> WKWebViewConfiguration {
     let cfg = WKWebViewConfiguration()
     cfg.websiteDataStore = store
     cfg.applicationNameForUserAgent = "Version/26.1 Safari/605.1.15"
     cfg.preferences.isElementFullscreenEnabled = true
     cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
     if account.provider.isMicrosoft {
-        // Outlook's own web notifications are forwarded natively (new mail and reminders).
-        Outlook.configure(cfg, accountID: account.id)
+        // Outlook's own web notifications are forwarded natively. Calendar panes are tagged so their
+        // reminders never double up with ours.
+        Outlook.configure(cfg, accountID: service == .calendar ? account.id + "#calendar" : account.id)
     } else {
         // The app sends its own alerts, so tell Gmail/Calendar web notifications are off (no nag banner).
         let quiet = WKUserScript(source: """
@@ -38,7 +39,7 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
     init(service: Service, account: Account, store: WKWebsiteDataStore) {
         self.service = service
         self.account = account
-        webView = WKWebView(frame: .zero, configuration: makeConfiguration(store: store, account: account))
+        webView = WKWebView(frame: .zero, configuration: makeConfiguration(store: store, account: account, service: service))
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -78,7 +79,8 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .allow }
         if !Links.isWeb(url) && !Links.isInternal(url) {
-            Links.openExternally(url)          // zoommtg:, tel:, mailto:, facetime: ...
+            // zoommtg:, tel:, mailto:... only from a click or from the mail/calendar app itself, never an ad iframe.
+            if Links.isAllowedToLeave(action) { Links.openExternally(url) }
             return .cancel
         }
         if action.shouldPerformDownload { return .download }
@@ -111,6 +113,8 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        // New windows only from a real click or from Gmail/Outlook itself; an ad iframe can't spawn tabs or apps.
+        guard Links.isAllowedToLeave(action) else { return nil }
         if let url = action.request.url, Links.isWeb(url) {
             let target = Links.unwrapRedirect(url)
             if let s = Links.service(for: target), s != service {
@@ -300,7 +304,7 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .allow }
         if !Links.isWeb(url) && !Links.isInternal(url) {
-            Links.openExternally(url)
+            if Links.isAllowedToLeave(action) { Links.openExternally(url) }
             if window == nil { finish() }
             return .cancel
         }
@@ -317,8 +321,9 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
             if Links.service(for: target) != nil || Links.isAuth(target) || Links.isProviderContent(target) {
                 return .allow   // shown once the response arrives (a download needs no window)
             }
-            let hop = ["google.com", "microsoft.com", "live.com", "office.com", "microsoftonline.com"]
-            if hop.contains(where: { Links.host(target, is: $0) }) && action.navigationType != .linkActivated {
+            // Intermediate sign-in hops only (not all of office.com / live.com).
+            if (Links.host(target, is: "google.com") || Links.isAuth(target) || Links.host(target, is: "microsoftonline.com"))
+                && action.navigationType != .linkActivated {
                 return .allow   // intermediate Google hop, wait for the final URL
             }
             Links.openExternally(target)
@@ -383,6 +388,7 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard Links.isAllowedToLeave(action) else { return nil }
         if let url = action.request.url, Links.isWeb(url), Links.service(for: url) == nil,
            !Links.isAuth(url), !Links.isProviderContent(url) {
             Links.openExternally(url); return nil

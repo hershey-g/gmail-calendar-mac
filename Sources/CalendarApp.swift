@@ -5,7 +5,7 @@ import AppKit
 @MainActor
 enum CalendarApp {
     static var embedded: URL? {
-        let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/Calendar/\(AppRole.calendarAppName).app")
+        let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/\(AppRole.calendarAppName).app")
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
@@ -66,34 +66,46 @@ enum CalendarApp {
     }
 
     static func enable() {
-        do {
-            try install()
-            AccountStore.shared.setSeparateCalendar(true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+        Task { @MainActor in
+            await Task.yield()
+            do {
+                try install()
+                AccountStore.shared.setSeparateCalendar(true)
+                try? await Task.sleep(for: .milliseconds(500))
                 Sibling.launch(.calendar, account: AppModel.shared.accountID)
+            } catch {
+                NSAlert(error: error).runModal()
             }
-        } catch {
-            let a = NSAlert(error: error)
-            a.runModal()
         }
     }
 
     static func disable() {
+        // Dayroom sees this, clears its own reminders and quits.
         AccountStore.shared.setSeparateCalendar(false)
-        running().forEach { $0.terminate() }
-        // Move our installed copy to the Trash after it quits. Only ever our own bundle id.
-        if let url = installed, embedded != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                NSWorkspace.shared.recycle([url]) { _, _ in }
+        guard let url = installed, embedded != nil else { return }
+        Task { @MainActor in
+            for _ in 0..<20 where !running().isEmpty {
+                try? await Task.sleep(for: .milliseconds(300))
             }
+            running().forEach { $0.terminate() }
+            try? await Task.sleep(for: .milliseconds(500))
+            // Only ever our own bundle id (checked by `installed`).
+            NSWorkspace.shared.recycle([url]) { _, _ in }
         }
     }
 
     /// After Mailroom updates, bring the installed calendar app to the same version.
     static func keepInSync() {
-        guard AccountStore.shared.separateCalendar, let src = embedded, let dest = installed,
-              version(src) != version(dest) else { return }
-        let wasRunning = !running().isEmpty
+        // The installer quits Dayroom during an update and leaves this flag so it comes back.
+        let shared = AccountStore.shared.defaults
+        let reopen = shared.bool(forKey: "reopenDayroom")
+        if reopen { shared.removeObject(forKey: "reopenDayroom") }
+        guard AccountStore.shared.separateCalendar, let src = embedded, let dest = installed else { return }
+        guard version(src) != version(dest) else {
+            if reopen, running().isEmpty { NSWorkspace.shared.openApplication(at: dest, configuration: NSWorkspace.OpenConfiguration()) }
+            return
+        }
+        let wasRunning = !running().isEmpty || reopen
         running().forEach { $0.terminate() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             if (try? install()) != nil, wasRunning {

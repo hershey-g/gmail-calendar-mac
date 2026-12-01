@@ -79,6 +79,13 @@ final class MeetingReminders {
     }
 
     private var lastRun = Date.distantPast
+
+    /// Drops every meeting alert this app scheduled.
+    static func clearAll() async {
+        let center = UNUserNotificationCenter.current()
+        let ids = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("mtg-") }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+    }
     func trigger() { Task { await refresh() } }
 
     // MARK: Fetch
@@ -195,10 +202,8 @@ final class MeetingReminders {
         var okAccounts = Set<String>()
         var status: [String: String] = [:]
         guard AppModel.shared.ownsCalendar else {
-            // Calendar moved to its own app: it schedules reminders now, so drop ours to avoid doubles.
-            let center = UNUserNotificationCenter.current()
-            let ids = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("mtg-") }
-            center.removePendingNotificationRequests(withIdentifiers: ids)
+            // The other app owns reminders now, so drop ours to avoid doubles.
+            await Self.clearAll()
             return
         }
         let accounts = AppModel.shared.accounts

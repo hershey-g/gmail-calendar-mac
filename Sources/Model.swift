@@ -164,7 +164,8 @@ final class AccountStore: ObservableObject {
 
     func load() {
         defaults.synchronize()
-        let sep = defaults.bool(forKey: "separateCalendar")
+        let sep = defaults.object(forKey: "separateCalendar") as? Bool
+            ?? (Bundle.main.object(forInfoDictionaryKey: "HGSeparateCalendarDefault") as? Bool ?? false)
         if sep != separateCalendar { separateCalendar = sep }
         guard let data = defaults.data(forKey: "accounts"),
               let list = try? JSONDecoder().decode([Account].self, from: data) else {
@@ -174,9 +175,13 @@ final class AccountStore: ObservableObject {
         if list != accounts { accounts = list }
     }
 
+    /// Writes only the account list, so an edit in one app never overwrites the other's calendar setting.
     private func save() {
         if let data = try? JSONEncoder().encode(accounts) { defaults.set(data, forKey: "accounts") }
-        defaults.set(separateCalendar, forKey: "separateCalendar")
+        broadcast()
+    }
+
+    private func broadcast() {
         defaults.synchronize()
         DistributedNotificationCenter.default().postNotificationName(Self.changed, object: Bundle.main.bundleIdentifier,
                                                                      userInfo: nil, deliverImmediately: true)
@@ -185,7 +190,8 @@ final class AccountStore: ObservableObject {
     func setSeparateCalendar(_ on: Bool) {
         guard on != separateCalendar else { return }
         separateCalendar = on
-        save()
+        defaults.set(on, forKey: "separateCalendar")
+        broadcast()
     }
 
     @discardableResult
@@ -260,8 +266,8 @@ final class AppModel: ObservableObject {
         case .mail: return store.separateCalendar ? [.mail] : [.mail, .calendar]
         }
     }
-    /// This app shows calendar and therefore owns meeting reminders.
-    var ownsCalendar: Bool { services.contains(.calendar) }
+    /// This app owns meeting reminders: Dayroom while Calendar has its own app, Mailroom otherwise.
+    var ownsCalendar: Bool { role == .calendar ? store.separateCalendar : !store.separateCalendar }
 
     var currentPane: WebPane? { accountID.flatMap { panes[PaneKey(account: $0, service: service)] } }
     func pane(_ account: String, _ service: Service) -> WebPane? { panes[PaneKey(account: account, service: service)] }
@@ -381,7 +387,8 @@ final class AppModel: ObservableObject {
         let acct = items.first { $0.name == "account" }?.value.flatMap { store.find($0)?.id } ?? accountID
         guard let acct else { (NSApp.delegate as? AppDelegate)?.showMain(); return }
         if let raw = items.first(where: { $0.name == "url" })?.value, let target = URL(string: raw),
-           target.scheme?.lowercased() == "https", let s = Links.service(for: target), services.contains(s) {
+           target.scheme?.lowercased() == "https", let s = Links.service(for: target), services.contains(s),
+           ["/mail", "/calendar", "/owa"].contains(where: { target.path.lowercased().hasPrefix($0) }) {
             route(target, account: acct, service: s)
         } else {
             select(acct)

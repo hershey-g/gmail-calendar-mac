@@ -50,6 +50,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     private var viewMenu: NSMenu?
     private var serviceItemsAnchor = 0
     private var serviceItems: [NSMenuItem] = []
+    /// Dayroom has checked, at launch, that Calendar really is meant to be its own app.
+    private var calendarSettled = false
+
+    /// Opened while Calendar lives inside Mailroom (Spotlight, an old login item): ask instead of running twice.
+    private func confirmCalendarRole() {
+        guard !model.store.separateCalendar else { calendarSettled = true; return }
+        Task { @MainActor in
+            await MeetingReminders.clearAll()
+            let a = NSAlert()
+            a.messageText = "Calendar is showing inside \(AppRole.mailAppName)"
+            a.informativeText = "Use \(role.name) as your calendar app instead? \(AppRole.mailAppName) will hand Calendar over to it."
+            a.addButton(withTitle: "Use \(role.name)")
+            a.addButton(withTitle: "Quit")
+            NSApp.activate()
+            if a.runModal() == .alertFirstButtonReturn {
+                model.store.setSeparateCalendar(true)
+                calendarSettled = true
+                reminders?.trigger()
+            } else {
+                NSApp.terminate(nil)
+            }
+        }
+    }
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -68,7 +91,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             .store(in: &cancellables)
         model.store.$separateCalendar
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in DispatchQueue.main.async { self?.accountsChanged() } }
+            .sink { [weak self] on in
+                DispatchQueue.main.async {
+                    self?.accountsChanged()
+                    self?.reminders?.trigger()
+                    // Dayroom steps aside when Calendar goes back into Mailroom: clear its alerts, then quit.
+                    if self?.role == .calendar, !on, self?.calendarSettled == true {
+                        Task { @MainActor in await MeetingReminders.clearAll(); NSApp.terminate(nil) }
+                    }
+                }
+            }
             .store(in: &cancellables)
         model.store.$accounts
             .receive(on: RunLoop.main)
@@ -103,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             self?.outlookWebNotification(accountID: accountID, title: title, body: body)
         }
         Updater.shared.start()
+        if role == .calendar { confirmCalendarRole() }
 
         pendingURLs.forEach(model.handleIncoming)
         pendingURLs.removeAll()
@@ -156,9 +189,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         serviceItems = items
     }
 
+    /// Outlook's own notifications are a last resort: mail panes only, only in Mailroom, only when the
+    /// account wants all mail (they can't tell Focused apart), and only while the direct route is down.
     private func outlookWebNotification(accountID: String, title: String, body: String) {
-        guard let a = model.store.find(accountID), a.alerts != .off else { return }
-        if let w = watchers[accountID], w.outlookListWorks { return }   // the direct route already alerts
+        guard role == .mail, !accountID.hasSuffix("#calendar"),
+              let a = model.store.find(accountID), a.alerts == .all else { return }
+        guard let w = watchers[accountID], !w.outlookListWorks else { return }
         let c = UNMutableNotificationContent()
         c.title = title + (model.accounts.count > 1 ? " · \(a.label)" : "")
         c.body = body

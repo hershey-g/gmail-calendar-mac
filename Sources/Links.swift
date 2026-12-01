@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 
 /// Which links stay in the app, which go to another pane or app, and which open outside.
 enum Links {
@@ -49,7 +50,7 @@ enum Links {
     /// Hosts that serve attachments and previews for the signed-in session.
     static func isProviderContent(_ url: URL) -> Bool {
         host(url, is: "googleusercontent.com") || host(url, is: "attachments.office.net")
-            || host(url, is: "officeapps.live.com") || host(url, is: "outlook.office.com")
+            || host(url, is: "outlook.office.com")
             || host(url, is: "outlook.live.com") || host(url, is: "outlook.office365.com")
     }
 
@@ -65,6 +66,35 @@ enum Links {
         }
         guard let raw, let target = URL(string: raw), isWeb(target) else { return url }
         return target
+    }
+
+    // MARK: Who may send people outside the app
+
+    /// App links the app will hand to macOS. Nothing else (no file:, smb:, ssh:, custom schemes).
+    static let externalSchemes: Set<String> = ["mailto", "tel", "sms", "facetime", "facetime-audio",
+                                               "zoommtg", "zoomus", "msteams", "webcal"]
+
+    static func isAllowedExternalScheme(_ url: URL) -> Bool {
+        externalSchemes.contains(url.scheme?.lowercased() ?? "")
+    }
+
+    /// A frame belonging to the mail/calendar app itself or a sign-in page, not an ad or third-party iframe.
+    @MainActor static func isTrusted(_ frame: WKFrameInfo?) -> Bool {
+        guard let frame else { return false }
+        let origin = frame.securityOrigin
+        guard origin.protocol == "https" else { return false }
+        var c = URLComponents(); c.scheme = "https"; c.host = origin.host
+        guard let u = c.url else { return false }
+        return service(for: u) != nil || isAuth(u)
+    }
+
+    /// The person clicked or typed to cause this, or it came from the app's own frame.
+    /// `_isUserInitiated` is WebKit's own user-gesture flag (what Safari's popup blocker uses).
+    @MainActor static func isAllowedToLeave(_ action: WKNavigationAction) -> Bool {
+        if action.navigationType == .linkActivated || isTrusted(action.sourceFrame) { return true }
+        let sel = Selector(("_isUserInitiated"))
+        if action.responds(to: sel), let gesture = action.value(forKey: "_isUserInitiated") as? Bool { return gesture }
+        return false
     }
 
     // MARK: Meetings
@@ -95,7 +125,9 @@ enum Links {
     }
 
     static func isZoom(_ url: URL) -> Bool { host(url, is: "zoom.us") }
-    static func isTeams(_ url: URL) -> Bool { host(url, is: "teams.microsoft.com") || host(url, is: "teams.live.com") }
+    static func isTeams(_ url: URL) -> Bool {
+        host(url, is: "teams.microsoft.com") || host(url, is: "teams.live.com") || host(url, is: "teams.cloud.microsoft")
+    }
     static func isMeeting(_ url: URL) -> Bool { isZoom(url) || isTeams(url) }
 
     static func firstZoomLink(in text: String?) -> URL? { firstLink(in: text, where: isZoom) }
@@ -116,13 +148,19 @@ enum Links {
 
     /// Opens a link outside the app. Zoom and Teams meeting links go straight into their apps.
     static func openExternally(_ raw: URL) {
-        let url = isWeb(raw) ? unwrapRedirect(raw) : raw
+        if !isWeb(raw) {
+            guard isAllowedExternalScheme(raw) else { NSLog("Blocked link with scheme \(raw.scheme ?? "?")"); return }
+            NSWorkspace.shared.open(raw)
+            return
+        }
+        let url = unwrapRedirect(raw)
         for app in [zoomAppURL(url), teamsAppURL(url)].compactMap({ $0 }) {
             if NSWorkspace.shared.urlForApplication(toOpen: app) != nil {
                 NSWorkspace.shared.open(app)
                 return
             }
         }
-        NSWorkspace.shared.open(url)
+        // Outlook Safe Links: open the wrapped link so Microsoft Defender still checks it at click time.
+        NSWorkspace.shared.open(host(raw, is: "safelinks.protection.outlook.com") ? raw : url)
     }
 }
