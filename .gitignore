@@ -1,0 +1,7 @@
+build/
+dist/
+.DS_Store
+.wid.swift
+wins.txt
+shot-*.png
+build.log
