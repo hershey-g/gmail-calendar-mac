@@ -255,7 +255,9 @@ enum Notifs {
 
     /// The whole point of these apps is alerts, so say so plainly when macOS has them turned off.
     static func warnIfOff() async {
-        guard await !isOn(), !UserDefaults.standard.bool(forKey: "notifWarningMuted") else { return }
+        // Only a firm "denied". Never while macOS is still asking (not determined).
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        guard status == .denied, !UserDefaults.standard.bool(forKey: "notifWarningMuted") else { return }
         await UI.whenActive()
         let a = NSAlert()
         a.messageText = "Notifications are off for \(AppRole.current.name)"

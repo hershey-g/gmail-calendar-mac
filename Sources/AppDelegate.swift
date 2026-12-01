@@ -183,6 +183,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         let services = model.services
         serviceSwitch.isHidden = services.count < 2 || list.isEmpty
         serviceSwitch.selectedSegment = model.service == .mail ? 0 : 1
+        syncToolbarItems()
+    }
+
+    /// Only show the switches when there's something to switch; a hidden view still leaves an empty pill.
+    private func syncToolbarItems() {
+        guard let tb = window?.toolbar else { return }
+        func has(_ id: NSToolbarItem.Identifier) -> Int? { tb.items.firstIndex { $0.itemIdentifier == id } }
+        let wantServices = !serviceSwitch.isHidden
+        let wantAccounts = !accountSwitch.isHidden
+        if !wantAccounts, let i = has(.accounts) { tb.removeItem(at: i) }
+        if !wantServices, let i = has(.services) { tb.removeItem(at: i) }
+        let anchor = (tb.items.firstIndex { $0.itemIdentifier == .flexibleSpace } ?? 1) + 1
+        if wantServices, has(.services) == nil { tb.insertItem(withItemIdentifier: .services, at: anchor) }
+        if wantAccounts, has(.accounts) == nil {
+            tb.insertItem(withItemIdentifier: .accounts, at: (has(.services) ?? (anchor - 1)) + 1)
+        }
     }
 
     private func rebuildAccountsMenu() {
