@@ -72,8 +72,10 @@ final class Updater {
         alert.informativeText = "You have \(Self.currentVersion). The installer updates both apps and reopens them."
         alert.addButton(withTitle: "Install Update")
         alert.addButton(withTitle: "Later")
-        if silent { alert.addButton(withTitle: "Skip This Version") }
-        NSApp.activate()
+        if silent {
+            alert.addButton(withTitle: "Skip This Version")
+            await UI.whenActive()      // background check: wait until you're using the app, never pop up over other work
+        }
         switch alert.runModal() {
         case .alertFirstButtonReturn: await install(url, version: latest)
         case .alertThirdButtonReturn: shared.set(latest, forKey: "updateSkipped")

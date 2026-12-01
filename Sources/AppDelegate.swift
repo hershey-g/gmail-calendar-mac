@@ -164,6 +164,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         window.delegate = self
         window.minSize = NSSize(width: 820, height: 560)
         window.title = service.appName
+        // When the app shows its window (notification click, Dock), bring it to the desktop you're on
+        // instead of yanking you to whichever desktop it was last on.
+        window.collectionBehavior.insert(.moveToActiveSpace)
 
         accountSwitch.target = self
         accountSwitch.action = #selector(accountSwitched(_:))
@@ -218,6 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             w.title = "\(service.appName) Settings"
             w.styleMask = [.titled, .closable]
             w.isReleasedWhenClosed = false
+            w.collectionBehavior.insert(.moveToActiveSpace)
             w.center()
             settingsWindow = w
         }

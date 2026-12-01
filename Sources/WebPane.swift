@@ -227,6 +227,7 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
                          backing: .buffered, defer: false)
         w.isReleasedWhenClosed = false
+        w.collectionBehavior.insert(.moveToActiveSpace)
         w.contentView = webView
         w.delegate = self
         w.title = webView.title?.isEmpty == false ? webView.title! : account.email
@@ -508,6 +509,14 @@ enum UI {
         let result: NSApplication.ModalResponse
         if let window { result = await panel.beginSheetModal(for: window) } else { result = panel.runModal() }
         return result == .OK ? panel.urls : nil
+    }
+
+    /// Suspends until this app is the one in front. Used so background prompts never steal focus.
+    static func whenActive() async {
+        if NSApp.isActive { return }
+        for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification) {
+            return
+        }
     }
 
     static func print(_ wv: WKWebView) {

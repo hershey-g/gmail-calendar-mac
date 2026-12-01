@@ -229,6 +229,7 @@ enum Notifs {
     /// The whole point of these apps is alerts, so say so plainly when macOS has them turned off.
     static func warnIfOff() async {
         guard await !isOn(), !UserDefaults.standard.bool(forKey: "notifWarningMuted") else { return }
+        await UI.whenActive()
         let a = NSAlert()
         a.messageText = "Notifications are off for \(Service.current.appName)"
         a.informativeText = Service.current == .mail
@@ -238,7 +239,6 @@ enum Notifs {
         a.addButton(withTitle: "Not Now")
         a.showsSuppressionButton = true
         a.suppressionButton?.title = "Don't ask again"
-        NSApp.activate()
         if a.runModal() == .alertFirstButtonReturn { openSettings() }
         if a.suppressionButton?.state == .on { UserDefaults.standard.set(true, forKey: "notifWarningMuted") }
     }
