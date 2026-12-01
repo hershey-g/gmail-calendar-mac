@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>__ID__</string>
+    <key>CFBundleName</key><string>__NAME__</string>
+    <key>CFBundleDisplayName</key><string>__NAME__</string>
+    <key>CFBundleExecutable</key><string>__EXEC__</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>__VERSION__</string>
+    <key>CFBundleVersion</key><string>__BUILD__</string>
+    <key>HGService</key><string>__SERVICE__</string>
+    <key>HGScheme</key><string>__SCHEME__</string>
+    <key>HGSiblingName</key><string>__SIBNAME__</string>
+    <key>HGSiblingBundleID</key><string>__SIBID__</string>
+    <key>HGSiblingScheme</key><string>__SIBSCHEME__</string>
+    <key>HGSharedSuite</key><string>__SUITE__</string>
+    <key>HGUpdates</key><__UPDATES__/>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHumanReadableCopyright</key><string>Built by Hersheyg. Not affiliated with Google.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Google Meet and Chat calls inside Gmail and Calendar use your camera.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Google Meet and Chat calls inside Gmail and Calendar use your microphone.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>__ID__</string>
+            <key>CFBundleURLSchemes</key><array><string>__SCHEME__</string></array>
+        </dict>
+    </array>
+</dict>
+</plist>
