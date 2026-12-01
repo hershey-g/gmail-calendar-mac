@@ -377,7 +377,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
 
         let appMenu = submenu(name)
         add(appMenu, "About \(name)", #selector(showAbout), target: self)
-        add(appMenu, "Check for Updates…", #selector(checkForUpdates), target: self)
+        if Updater.enabled { add(appMenu, "Check for Updates…", #selector(checkForUpdates), target: self) }
         appMenu.addItem(.separator())
         add(appMenu, "Settings…", #selector(openSettings), ",", target: self)
         add(appMenu, "Open \(service.other.appName)", #selector(openSibling), "o", [.command, .shift], target: self)

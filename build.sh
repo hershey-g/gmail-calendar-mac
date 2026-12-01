@@ -26,11 +26,11 @@ done
 
 #       name                   exec               bundle id                         url scheme
 if [ $FLAVOR = public ]; then
-  SUITE=com.hersheyg.googleapps
+  SUITE=com.hersheyg.googleapps; UPDATES=true
   MAIL=("Mail for Gmail"       MailForGmail       com.hersheyg.mailforgmail         mailforgmail)
   CAL=("Calendar for Google"   CalendarForGoogle  com.hersheyg.calendarforgoogle    calendarforgoogle)
 else
-  SUITE=com.hersheyg.personalapps
+  SUITE=com.hersheyg.personalapps; UPDATES=false   # personal copies never pull the public installer
   MAIL=("Gmail"                Gmail              com.hersheyg.gmail                hgmail)
   CAL=("Google Calendar"       GoogleCalendar     com.hersheyg.calendar             hgcalendar)
 fi
@@ -73,7 +73,7 @@ bundle() {  # service, then self: name exec id scheme, then sibling: name id sch
   sed -e "s/__ID__/$id/g" -e "s/__NAME__/$name/g" -e "s/__EXEC__/$exe/g" -e "s/__SERVICE__/$svc/g" \
       -e "s/__SCHEME__/$scheme/g" -e "s/__SIBNAME__/$sibname/g" -e "s/__SIBID__/$sibid/g" \
       -e "s/__SIBSCHEME__/$sibscheme/g" -e "s/__SUITE__/$SUITE/g" -e "s/__VERSION__/$VERSION/g" \
-      -e "s/__BUILD__/$BUILD/g" Resources/Info.plist > "$app/Contents/Info.plist"
+      -e "s/__BUILD__/$BUILD/g" -e "s/__UPDATES__/$UPDATES/g" Resources/Info.plist > "$app/Contents/Info.plist"
   make_icns "$svc"
   cp "build/icons/$svc.icns" "$app/Contents/Resources/AppIcon.icns"
   if [ -n "$APP_SIGN" ]; then

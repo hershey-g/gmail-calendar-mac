@@ -9,12 +9,16 @@ final class Updater {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
+    /// Off for personal builds, which aren't the public apps.
+    static var enabled: Bool { Bundle.main.object(forInfoDictionaryKey: "HGUpdates") as? Bool ?? false }
+
     private var timer: Timer?
     private var autoUpdate: Bool { UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? true }
     /// Shared between both apps so only one of them asks about a given version.
     private var shared: UserDefaults { AccountStore.shared.defaults }
 
     func start() {
+        guard Self.enabled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.autoCheck() }
         timer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.autoCheck() }

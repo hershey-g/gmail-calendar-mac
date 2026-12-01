@@ -181,7 +181,7 @@ struct GeneralSettings: View {
                         if LoginItem.isEnabled != on { launchAtLogin = LoginItem.isEnabled }
                     }
             }
-            Section("Updates") {
+            if Updater.enabled { Section("Updates") {
                 Toggle("Check for updates automatically", isOn: $autoUpdate)
                 HStack {
                     Text("Version \(Updater.currentVersion)").foregroundStyle(.secondary)
@@ -192,7 +192,7 @@ struct GeneralSettings: View {
                     }
                     .disabled(checking)
                 }
-            }
+            } }
             Section {
                 HStack {
                     Link("Built by Hersheyg", destination: authorPage)
