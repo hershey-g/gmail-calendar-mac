@@ -230,7 +230,7 @@ struct GeneralSettings: View {
                 Link("About this app", destination: projectPage)
                 Link("Source code on GitHub", destination: sourcePage)
             } footer: {
-                Text("Free and open source. Not affiliated with Google. Gmail and Google Calendar are trademarks of Google LLC.")
+                Text("Free and open source. Not affiliated with Google or Microsoft. Gmail, Google Calendar and Outlook are trademarks of their owners.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

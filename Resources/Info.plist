@@ -22,7 +22,7 @@
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
-    <key>NSHumanReadableCopyright</key><string>Built by Hersheyg. Not affiliated with Google.</string>
+    <key>NSHumanReadableCopyright</key><string>Built by Hersheyg. Not affiliated with Google or Microsoft.</string>
     <key>NSCameraUsageDescription</key>
     <string>Google Meet and Chat calls inside Gmail and Calendar use your camera.</string>
     <key>NSMicrophoneUsageDescription</key>
