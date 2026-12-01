@@ -33,8 +33,9 @@ enum AtomFeed {
     }
 }
 
-/// Watches one account's mail through Gmail's Atom feed, using the web view's own signed-in session.
-/// Drives the unread badge and the new-mail alerts (Important only, all, or off, per account).
+/// Watches one account's mail with that account's own signed-in session.
+/// Gmail: the Atom feed. Outlook: the Outlook module (cached token, then page fallbacks).
+/// Drives the unread badge and the new-mail alerts (Important/Focused only, all, or off, per account).
 @MainActor
 final class MailWatcher {
     let accountID: String
@@ -43,6 +44,8 @@ final class MailWatcher {
     private var polling = false
     private var lastPoll = Date.distantPast
     private var importantPath = "/mail/u/0/feed/atom/%5Eiim"   // ^iim = Gmail's Important marker
+    /// Outlook only: whether the message list route works. When it doesn't, Outlook's own web notifications stand in.
+    private(set) var outlookListWorks = false
 
     init(pane: WebPane) {
         self.pane = pane
@@ -58,7 +61,7 @@ final class MailWatcher {
         // Gmail retitles the page "Inbox (13) - ..." whenever unread changes. That number is the badge.
         pane.onTitleChange = { [weak self] in
             guard let self else { return }
-            if let n = Self.inboxCount(fromTitle: self.pane.webView.title) {
+            if self.pane.account.provider == .google, let n = Self.inboxCount(fromTitle: self.pane.webView.title) {
                 AppModel.shared.setUnread(n, for: self.accountID)
             }
             if Date().timeIntervalSince(self.lastPoll) > 4 { self.trigger() }
@@ -102,29 +105,46 @@ final class MailWatcher {
         return await fetch(importantPath).flatMap(AtomFeed.parse)
     }
 
+    /// One shape for both providers.
+    struct Item { let id: String; let sender: String; let subject: String; let preview: String; let messageID: String?; let link: URL? }
+
     func poll() async {
-        guard !polling, let account, pane.webView.url?.host == "mail.google.com" else { return }
+        guard !polling, let account else { return }
+        let host = pane.webView.url?.host ?? ""
+        let signedIn = account.provider == .google ? host == "mail.google.com" : pane.webView.url.map(Links.isOutlookHost) == true
+        guard signedIn else { return }
         polling = true
         lastPoll = Date()
         defer { polling = false }
 
         let mode = account.alerts
-        let titleCount = Self.inboxCount(fromTitle: pane.webView.title)
-        // The inbox feed is needed for the badge when Gmail isn't on the inbox, and for "all new mail" alerts.
-        let inbox = (titleCount == nil || mode == .all) ? await fetch("/mail/u/0/feed/atom").flatMap(AtomFeed.parse) : nil
-        if let n = titleCount ?? inbox?.fullcount { AppModel.shared.setUnread(n, for: accountID) }
-
-        let feed: (fullcount: Int?, entries: [FeedEntry])?
-        switch mode {
-        case .off: return
-        case .important: feed = await importantFeed()
-        case .all: feed = inbox
+        var items: [Item]?
+        if account.provider == .google {
+            let titleCount = Self.inboxCount(fromTitle: pane.webView.title)
+            let inbox = (titleCount == nil || mode == .all) ? await fetch("/mail/u/0/feed/atom").flatMap(AtomFeed.parse) : nil
+            if let n = titleCount ?? inbox?.fullcount { AppModel.shared.setUnread(n, for: accountID) }
+            let feed: (fullcount: Int?, entries: [FeedEntry])?
+            switch mode {
+            case .off: feed = nil
+            case .important: feed = await importantFeed()
+            case .all: feed = inbox
+            }
+            items = feed?.entries.map { Item(id: $0.id, sender: $0.author, subject: $0.subject, preview: $0.summary,
+                                             messageID: $0.messageID, link: nil) }
+        } else {
+            if let n = await Outlook.unreadCount(in: pane.webView) { AppModel.shared.setUnread(n, for: accountID) }
+            let list = await Outlook.recentUnread(in: pane.webView, max: 25)
+            outlookListWorks = list != nil
+            if mode != .off {
+                items = list?.filter { mode == .all || $0.important }.map {
+                    Item(id: $0.id, sender: $0.sender, subject: $0.subject, preview: $0.preview, messageID: nil, link: $0.link)
+                }
+            }
         }
-        guard let feed else { return }
+        guard mode != .off, let items else { return }
 
         // Seen-list per mode, so switching modes never replays old mail.
         let key = mode == .important ? "seenImportant.\(accountID)" : "seenAll.\(accountID)"
-        // Coming back to a mode after a while: start its seen-list fresh instead of replaying old mail.
         let modeKey = "alertMode.\(accountID)"
         if UserDefaults.standard.string(forKey: modeKey) != mode.rawValue {
             UserDefaults.standard.removeObject(forKey: key)
@@ -132,23 +152,24 @@ final class MailWatcher {
         }
         let stored = UserDefaults.standard.stringArray(forKey: key)
         var seen = Set(stored ?? [])
-        let ids = feed.entries.map(\.id)
+        let ids = items.map(\.id)
         defer { UserDefaults.standard.set(Array(seen), forKey: key) }
         guard stored != nil else { seen = Set(ids); return }       // first run: learn what's there, don't spam
 
-        let fresh = feed.entries.filter { !seen.contains($0.id) }
+        let fresh = items.filter { !seen.contains($0.id) }
         seen.formUnion(ids)
         if seen.count > 500 { seen = Set(ids) }
         if !fresh.isEmpty { notify(fresh, account: account, important: mode == .important) }
     }
 
-    private func notify(_ entries: [FeedEntry], account: Account, important: Bool) {
+    private func notify(_ entries: [Item], account: Account, important: Bool) {
         let center = UNUserNotificationCenter.current()
         let tag = AppModel.shared.accounts.count > 1 ? " · \(account.label)" : ""
         if entries.count > 4 {
             let c = UNMutableNotificationContent()
-            c.title = "\(entries.count) \(important ? "important" : "new") emails\(tag)"
-            c.body = Array(Set(entries.map(\.author))).prefix(5).joined(separator: ", ")
+            let what = important ? (account.provider.isMicrosoft ? "focused" : "important") : "new"
+            c.title = "\(entries.count) \(what) emails\(tag)"
+            c.body = Array(Set(entries.map(\.sender))).prefix(5).joined(separator: ", ")
             c.sound = .default
             c.threadIdentifier = account.id
             c.userInfo = ["account": account.id, "message": ""]
@@ -157,12 +178,12 @@ final class MailWatcher {
         }
         for e in entries {
             let c = UNMutableNotificationContent()
-            c.title = (e.author.isEmpty ? "New email" : e.author) + tag
+            c.title = (e.sender.isEmpty ? "New email" : e.sender) + tag
             c.subtitle = e.subject.isEmpty ? "(no subject)" : e.subject
-            c.body = e.summary
+            c.body = e.preview
             c.sound = .default
             c.threadIdentifier = account.id
-            c.userInfo = ["account": account.id, "message": e.messageID ?? ""]
+            c.userInfo = ["account": account.id, "message": e.messageID ?? "", "link": e.link?.absoluteString ?? ""]
             center.add(UNNotificationRequest(identifier: "\(account.id)-\(e.id)", content: c, trigger: nil))
         }
     }

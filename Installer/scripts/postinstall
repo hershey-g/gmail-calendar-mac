@@ -2,7 +2,7 @@
 # Reopen whatever was running before the update, as the logged-in user.
 CU=$(/usr/bin/stat -f%Su /dev/console)
 CUID=$(/usr/bin/id -u "$CU" 2>/dev/null || echo "")
-for pair in "MailForGmail:Mail for Gmail" "CalForGoogle:Calendar for Google"; do
+for pair in "Mailroom:Mailroom"; do
   exe="${pair%%:*}"; app="${pair#*:}"
   if [ -f "/private/var/run/hgapps-reopen-$exe" ]; then
     /bin/rm -f "/private/var/run/hgapps-reopen-$exe"

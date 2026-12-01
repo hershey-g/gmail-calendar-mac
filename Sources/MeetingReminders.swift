@@ -14,7 +14,7 @@ struct CalEvent {
     let title: String
     let start: Date
     let link: URL?
-    let zoom: URL?
+    let join: URL?        // Zoom, Teams or Meet link
     let location: String?
     let account: String
 }
@@ -24,9 +24,15 @@ struct CalEvent {
 /// Alerts are scheduled with macOS ahead of time, so they fire even if the app isn't running.
 @MainActor
 final class MeetingReminders {
-    static let zoomCategory = "meeting.zoom"
     static let plainCategory = "meeting"
     static let joinAction = "join"
+    /// One notification category per meeting service, so the button says what it joins.
+    static func category(for join: URL?) -> String {
+        guard let join else { return plainCategory }
+        if Links.isZoom(join) { return "meeting.zoom" }
+        if Links.isTeams(join) { return "meeting.teams" }
+        return "meeting.meet"
+    }
 
     private var timer: Timer?
     private var running = false
@@ -45,9 +51,13 @@ final class MeetingReminders {
     }()
 
     func start() {
-        let join = UNNotificationAction(identifier: Self.joinAction, title: "Join Zoom", options: [.foreground])
+        func join(_ title: String) -> UNNotificationAction {
+            UNNotificationAction(identifier: Self.joinAction, title: title, options: [.foreground])
+        }
         UNUserNotificationCenter.current().setNotificationCategories([
-            UNNotificationCategory(identifier: Self.zoomCategory, actions: [join], intentIdentifiers: []),
+            UNNotificationCategory(identifier: "meeting.zoom", actions: [join("Join Zoom")], intentIdentifiers: []),
+            UNNotificationCategory(identifier: "meeting.teams", actions: [join("Join Teams")], intentIdentifiers: []),
+            UNNotificationCategory(identifier: "meeting.meet", actions: [join("Join Meet")], intentIdentifiers: []),
             UNNotificationCategory(identifier: Self.plainCategory, actions: [], intentIdentifiers: []),
         ])
         timer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { [weak self] _ in
@@ -149,13 +159,17 @@ final class MeetingReminders {
         let attendees = item["attendees"] as? [[String: Any]] ?? []
         if attendees.first(where: { $0["self"] as? Bool == true })?["responseStatus"] as? String == "declined" { return nil }
 
-        var zoom: URL?
+        var join: URL?
         if let conf = item["conferenceData"] as? [String: Any],
            let points = conf["entryPoints"] as? [[String: Any]] {
-            zoom = points.compactMap { ($0["uri"] as? String).flatMap(URL.init(string:)) }.first(where: Links.isZoom)
+            let uris = points.compactMap { ($0["uri"] as? String).flatMap(URL.init(string:)) }
+            join = uris.first(where: Links.isMeeting)
         }
         let location = item["location"] as? String
-        zoom = zoom ?? Links.firstZoomLink(in: location) ?? Links.firstZoomLink(in: item["description"] as? String)
+        join = join ?? Links.firstMeetingLink(in: location) ?? Links.firstMeetingLink(in: item["description"] as? String)
+        if join == nil, let meet = (item["hangoutLink"] as? String).flatMap(URL.init(string:)), meet.scheme == "https" {
+            join = meet   // Google Meet
+        }
 
         var link = (item["htmlLink"] as? String).flatMap(URL.init(string:))
         if let l = link?.absoluteString, l.contains("www.google.com/calendar") {
@@ -163,7 +177,7 @@ final class MeetingReminders {
         }
         let title = (item["summary"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Meeting"
         return CalEvent(id: item["id"] as? String ?? UUID().uuidString, title: title, start: when,
-                        link: link, zoom: zoom, location: location, account: account)
+                        link: link, join: join, location: location, account: account)
     }
 
     // MARK: Schedule
@@ -180,12 +194,31 @@ final class MeetingReminders {
         var events: [CalEvent] = []
         var okAccounts = Set<String>()
         var status: [String: String] = [:]
+        guard AppModel.shared.ownsCalendar else {
+            // Calendar moved to its own app: it schedules reminders now, so drop ours to avoid doubles.
+            let center = UNUserNotificationCenter.current()
+            let ids = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("mtg-") }
+            center.removePendingNotificationRequests(withIdentifiers: ids)
+            return
+        }
         let accounts = AppModel.shared.accounts
         for a in accounts {
-            guard let pane = AppModel.shared.panes[a.id], pane.webView.url?.host == "calendar.google.com" else {
-                status[a.id] = "not signed in"; continue
+            guard let pane = AppModel.shared.pane(a.id, .calendar) else { status[a.id] = "no calendar"; continue }
+            let onCalendar = a.provider == .google ? pane.webView.url?.host == "calendar.google.com"
+                                                   : pane.webView.url.map(Links.isOutlookHost) == true
+            guard onCalendar else { status[a.id] = "not signed in"; continue }
+            let result: Result<[CalEvent], FetchError>
+            if a.provider == .google {
+                result = await fetch(pane)
+            } else {
+                let now = Date()
+                switch await Outlook.events(in: pane.webView, from: now.addingTimeInterval(-60),
+                                            to: now.addingTimeInterval(26 * 3600), accountID: a.id) {
+                case .success(let l): result = .success(l)
+                case .failure(let e): result = .failure(FetchError(message: e.localizedDescription))
+                }
             }
-            switch await fetch(pane) {
+            switch result {
             case .success(let list):
                 events += list
                 okAccounts.insert(a.id)
@@ -199,7 +232,7 @@ final class MeetingReminders {
         // Same invite on both accounts: one set of alerts.
         var seen = Set<String>()
         let now = Date()
-        let unique = events.sorted { ($0.zoom != nil ? 0 : 1) < ($1.zoom != nil ? 0 : 1) }
+        let unique = events.sorted { ($0.join != nil ? 0 : 1) < ($1.join != nil ? 0 : 1) }
             .filter { $0.start > now && seen.insert("\($0.title)|\($0.start.timeIntervalSince1970)").inserted }
 
         var requests: [UNNotificationRequest] = []
@@ -212,11 +245,13 @@ final class MeetingReminders {
                 c.title = e.title
                 let mins = Int(lead.seconds / 60)
                 c.subtitle = lead.kind == "now" ? "Starting now" : "In \(mins) minute\(mins == 1 ? "" : "s"), at \(at)"
-                if e.zoom != nil { c.body = "Zoom meeting" } else if let loc = e.location, !loc.isEmpty { c.body = loc }
+                if let j = e.join {
+                    c.body = Links.isZoom(j) ? "Zoom meeting" : Links.isTeams(j) ? "Teams meeting" : "Google Meet"
+                } else if let loc = e.location, !loc.isEmpty { c.body = loc }
                 c.sound = .default
-                c.categoryIdentifier = e.zoom != nil ? Self.zoomCategory : Self.plainCategory
+                c.categoryIdentifier = Self.category(for: e.join)
                 c.threadIdentifier = "meetings"
-                c.userInfo = ["kind": lead.kind, "zoom": e.zoom?.absoluteString ?? "",
+                c.userInfo = ["kind": lead.kind, "join": e.join?.absoluteString ?? "",
                               "link": e.link?.absoluteString ?? "", "account": e.account]
                 let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fire)
                 let id = "mtg-\(e.account)-\(e.id)-\(Int(e.start.timeIntervalSince1970))-\(lead.kind)"

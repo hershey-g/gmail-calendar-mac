@@ -1,8 +1,7 @@
 import AppKit
 
+/// Which links stay in the app, which go to another pane or app, and which open outside.
 enum Links {
-    static let authHosts: Set<String> = ["accounts.google.com", "accounts.youtube.com", "consent.google.com"]
-
     /// True for the domain itself or a real subdomain of it (never "evil-google.com").
     static func host(_ url: URL, is domain: String) -> Bool {
         let h = url.host?.lowercased() ?? ""
@@ -12,33 +11,67 @@ enum Links {
     static func isWeb(_ url: URL) -> Bool { ["http", "https"].contains(url.scheme?.lowercased() ?? "") }
     static func isInternal(_ url: URL) -> Bool { ["about", "blob", "data", "javascript"].contains(url.scheme?.lowercased() ?? "") }
 
+    // MARK: Providers
+
+    static let outlookHosts = ["outlook.office.com", "outlook.office365.com", "outlook.live.com"]
+
+    static func isOutlookHost(_ url: URL) -> Bool {
+        let h = url.host?.lowercased() ?? ""
+        return outlookHosts.contains(h)
+    }
+
+    /// Which pane a provider URL belongs in, if any.
     static func service(for url: URL) -> Service? {
-        switch url.host?.lowercased() {
-        case "mail.google.com": return .mail
-        case "calendar.google.com": return .calendar
-        default: return nil
+        let h = url.host?.lowercased() ?? ""
+        if h == "mail.google.com" { return .mail }
+        if h == "calendar.google.com" { return .calendar }
+        if outlookHosts.contains(h) {
+            let p = url.path.lowercased()
+            if p.hasPrefix("/calendar") || p.contains("/calendar/") { return .calendar }
+            if p.hasPrefix("/mail") || p.hasPrefix("/owa") || p == "/" || p.isEmpty { return .mail }
+            return .mail
         }
+        return nil
     }
 
-    static func isAuth(_ url: URL) -> Bool { authHosts.contains(url.host?.lowercased() ?? "") }
-
-    static func isGoogleContent(_ url: URL) -> Bool {
-        host(url, is: "googleusercontent.com")
+    /// Sign-in pages for Google and Microsoft. These stay in the app.
+    static func isAuth(_ url: URL) -> Bool {
+        let h = url.host?.lowercased() ?? ""
+        let exact: Set<String> = [
+            "accounts.google.com", "accounts.youtube.com", "consent.google.com",
+            "login.microsoftonline.com", "login.microsoft.com", "login.live.com", "account.live.com",
+            "account.microsoft.com", "login.windows.net", "device.login.microsoftonline.com",
+            "autologon.microsoftazuread-sso.com", "aadcdn.msauth.net", "aadcdn.msftauth.net",
+        ]
+        return exact.contains(h) || host(url, is: "msauth.net") || host(url, is: "msftauth.net")
     }
 
-    /// Gmail wraps outbound links as https://www.google.com/url?q=<target>. Unwrap to the real target.
-    static func unwrapGoogleRedirect(_ url: URL) -> URL {
-        guard let host = url.host?.lowercased(), host == "www.google.com" || host == "google.com",
-              url.path == "/url",
-              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let q = comps.queryItems?.first(where: { $0.name == "q" || $0.name == "url" })?.value,
-              let target = URL(string: q), isWeb(target) else { return url }
+    /// Hosts that serve attachments and previews for the signed-in session.
+    static func isProviderContent(_ url: URL) -> Bool {
+        host(url, is: "googleusercontent.com") || host(url, is: "attachments.office.net")
+            || host(url, is: "officeapps.live.com") || host(url, is: "outlook.office.com")
+            || host(url, is: "outlook.live.com") || host(url, is: "outlook.office365.com")
+    }
+
+    /// Gmail wraps outbound links as https://www.google.com/url?q=<target>; Outlook uses safelinks. Unwrap both.
+    static func unwrapRedirect(_ url: URL) -> URL {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        let h = url.host?.lowercased() ?? ""
+        var raw: String?
+        if (h == "www.google.com" || h == "google.com") && url.path == "/url" {
+            raw = comps.queryItems?.first(where: { $0.name == "q" || $0.name == "url" })?.value
+        } else if host(url, is: "safelinks.protection.outlook.com") {
+            raw = comps.queryItems?.first(where: { $0.name == "url" })?.value
+        }
+        guard let raw, let target = URL(string: raw), isWeb(target) else { return url }
         return target
     }
 
+    // MARK: Meetings
+
     /// https://us02web.zoom.us/j/123?pwd=abc  ->  zoommtg://zoom.us/join?action=join&confno=123&pwd=abc
     static func zoomAppURL(_ url: URL) -> URL? {
-        guard let host = url.host?.lowercased(), host == "zoom.us" || host.hasSuffix(".zoom.us") else { return nil }
+        guard isZoom(url) else { return nil }
         let parts = url.path.split(separator: "/").map(String.init)
         guard parts.count >= 2, parts[0] == "j" || parts[0] == "w" else { return nil }
         let confno = parts[1].filter(\.isNumber)
@@ -53,27 +86,42 @@ enum Links {
         return c.url
     }
 
-    static func isZoom(_ url: URL) -> Bool {
-        guard let h = url.host?.lowercased() else { return false }
-        return h == "zoom.us" || h.hasSuffix(".zoom.us")
+    /// https://teams.microsoft.com/l/meetup-join/...  ->  msteams:/l/meetup-join/...
+    static func teamsAppURL(_ url: URL) -> URL? {
+        guard isTeams(url), url.path.hasPrefix("/l/") else { return nil }
+        var s = "msteams:" + url.path
+        if let q = url.query { s += "?" + q }
+        return URL(string: s)
     }
 
-    static func firstZoomLink(in text: String?) -> URL? {
+    static func isZoom(_ url: URL) -> Bool { host(url, is: "zoom.us") }
+    static func isTeams(_ url: URL) -> Bool { host(url, is: "teams.microsoft.com") || host(url, is: "teams.live.com") }
+    static func isMeeting(_ url: URL) -> Bool { isZoom(url) || isTeams(url) }
+
+    static func firstZoomLink(in text: String?) -> URL? { firstLink(in: text, where: isZoom) }
+    static func firstMeetingLink(in text: String?) -> URL? { firstLink(in: text, where: isMeeting) }
+
+    private static func firstLink(in text: String?, where ok: (URL) -> Bool) -> URL? {
         guard let text, !text.isEmpty,
-              let re = try? NSRegularExpression(pattern: #"https?://[A-Za-z0-9.-]*zoom\.us/[^\s"'<>)\]]+"#) else { return nil }
+              let re = try? NSRegularExpression(pattern: #"https?://[A-Za-z0-9.-]+/[^\s"'<>)\]]+"#) else { return nil }
         let range = NSRange(text.startIndex..., in: text)
         for m in re.matches(in: text, range: range) {
-            if let r = Range(m.range, in: text), let u = URL(string: String(text[r])), isZoom(u) { return u }
+            if let r = Range(m.range, in: text), let u = URL(string: String(text[r])), ok(u) { return u }
         }
         return nil
     }
 
-    /// Opens a link outside the app. Zoom meeting links go straight into the Zoom app.
+    /// "Join Zoom" / "Join Teams" label for a meeting link.
+    static func joinLabel(for url: URL) -> String { isTeams(url) ? "Join Teams" : "Join Zoom" }
+
+    /// Opens a link outside the app. Zoom and Teams meeting links go straight into their apps.
     static func openExternally(_ raw: URL) {
-        let url = isWeb(raw) ? unwrapGoogleRedirect(raw) : raw
-        if let z = zoomAppURL(url), NSWorkspace.shared.urlForApplication(toOpen: z) != nil {
-            NSWorkspace.shared.open(z)
-            return
+        let url = isWeb(raw) ? unwrapRedirect(raw) : raw
+        for app in [zoomAppURL(url), teamsAppURL(url)].compactMap({ $0 }) {
+            if NSWorkspace.shared.urlForApplication(toOpen: app) != nil {
+                NSWorkspace.shared.open(app)
+                return
+            }
         }
         NSWorkspace.shared.open(url)
     }

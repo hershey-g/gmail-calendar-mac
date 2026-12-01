@@ -42,10 +42,26 @@ enum IconArt {
         a.draw(at: NSPoint(x: center.x - w / 2, y: baseline + font.descender))
     }
 
-    // MARK: Gmail: red envelope on white
+    struct Palette { let main: NSColor; let deep: NSColor }
+    static let mailPalettes: [String: Palette] = [
+        "mail": Palette(main: red, deep: redDeep),
+        "mailroom": Palette(main: NSColor(srgbRed: 0x25 / 255, green: 0x63 / 255, blue: 0xEB / 255, alpha: 1),
+                            deep: NSColor(srgbRed: 0x1E / 255, green: 0x40 / 255, blue: 0xAF / 255, alpha: 1)),
+    ]
+    static let calendarPalettes: [String: Palette] = [
+        "calendar": Palette(main: blue, deep: blueDeep),
+        "dayroom": Palette(main: NSColor(srgbRed: 0xF9 / 255, green: 0x73 / 255, blue: 0x16 / 255, alpha: 1),
+                           deep: NSColor(srgbRed: 0xC2 / 255, green: 0x41 / 255, blue: 0x0C / 255, alpha: 1)),
+    ]
+    /// Which look this build uses (Info.plist HGIcon).
+    static var current: String { Bundle.main.object(forInfoDictionaryKey: "HGIcon") as? String ?? "calendar" }
 
-    static func mail() -> NSImage {
-        image {
+    // MARK: Mail: envelope on white
+
+    static func mail(_ style: String = "mail") -> NSImage {
+        let p = mailPalettes[style] ?? mailPalettes["mail"]!
+        let red = p.main, redDeep = p.deep
+        return image {
             drawTile()
             let body = NSRect(x: 222, y: 296, width: 580, height: 432)
             let bodyPath = NSBezierPath(roundedRect: body, xRadius: 58, yRadius: 58)
@@ -82,10 +98,12 @@ enum IconArt {
         }
     }
 
-    // MARK: Calendar: blue-header page. With a date, shows that day (used live in the Dock).
+    // MARK: Calendar: colored-header page. With a date, shows that day (used live in the Dock).
 
-    static func calendar(date: Date?) -> NSImage {
-        image {
+    static func calendar(date: Date?, style: String = current) -> NSImage {
+        let p = calendarPalettes[style] ?? calendarPalettes["calendar"]!
+        let blue = p.main, blueDeep = p.deep
+        return image {
             drawTile()
             let headerBottom = tile.maxY - 214
             NSGraphicsContext.saveGraphicsState()

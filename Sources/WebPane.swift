@@ -1,22 +1,28 @@
 import AppKit
 import WebKit
 
-/// Shared config: Safari-style user agent so Google sign-in treats this like Safari.
+/// Shared config: Safari-style user agent so Google and Microsoft sign-in treat this like Safari.
 @MainActor
-func makeConfiguration(store: WKWebsiteDataStore) -> WKWebViewConfiguration {
+func makeConfiguration(store: WKWebsiteDataStore, account: Account) -> WKWebViewConfiguration {
     let cfg = WKWebViewConfiguration()
     cfg.websiteDataStore = store
     cfg.applicationNameForUserAgent = "Version/26.1 Safari/605.1.15"
     cfg.preferences.isElementFullscreenEnabled = true
     cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
-    // The app sends its own alerts, so tell Gmail/Calendar web notifications are off (no nag banner).
-    let quiet = WKUserScript(source: """
-        try { if (window.Notification) {
-          Object.defineProperty(window.Notification, 'permission', { get: () => 'denied' });
-          window.Notification.requestPermission = () => Promise.resolve('denied');
-        } } catch (e) {}
-        """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
-    cfg.userContentController.addUserScript(quiet)
+    if account.provider.isMicrosoft {
+        // Outlook's own web notifications are forwarded natively (new mail and reminders).
+        Outlook.configure(cfg, accountID: account.id)
+    } else {
+        // The app sends its own alerts, so tell Gmail/Calendar web notifications are off (no nag banner).
+        let quiet = WKUserScript(source: """
+            try { if (window.Notification) {
+              Object.defineProperty(window.Notification, 'permission', { get: () => 'denied' });
+              window.Notification.requestPermission = () => Promise.resolve('denied');
+            } } catch (e) {}
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+        cfg.userContentController.addUserScript(quiet)
+    }
+    WebExtensionsHost.shared.prepare(cfg)
     return cfg
 }
 
@@ -32,13 +38,14 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
     init(service: Service, account: Account, store: WKWebsiteDataStore) {
         self.service = service
         self.account = account
-        webView = WKWebView(frame: .zero, configuration: makeConfiguration(store: store))
+        webView = WKWebView(frame: .zero, configuration: makeConfiguration(store: store, account: account))
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
         webView.isInspectable = !Updater.enabled   // dev/personal builds only
+        WebExtensionsHost.shared.webViewCreated(webView)
         titleObservation = webView.observe(\.title, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.onTitleChange?() }
         }
@@ -50,30 +57,19 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var wasOnService = false
     private var sentToSignIn = false
 
-    /// Google sign-in, with this account's email already filled in.
-    var signInURL: URL {
-        var c = URLComponents(string: "https://accounts.google.com/ServiceLogin")!
-        c.queryItems = [
-            URLQueryItem(name: "service", value: service == .mail ? "mail" : "cl"),
-            URLQueryItem(name: "continue", value: service == .mail ? "https://mail.google.com/mail/u/0/"
-                                                                    : "https://calendar.google.com/calendar/u/0/r"),
-            URLQueryItem(name: "Email", value: account.email),
-            URLQueryItem(name: "login_hint", value: account.email),
-        ]
-        return c.url!
-    }
-
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let onService = webView.url.flatMap(Links.service(for:)) == service
         if onService && !wasOnService { AppModel.shared.sessionChanged(account: account.id) }
         if onService { sentToSignIn = false }
         wasOnService = onService
 
-        // Signed out: Google bounces to its product page. Skip that and go straight to sign-in (once).
+        // Signed out: Google and Microsoft bounce to product pages. Skip those and go straight to sign-in (once).
         let host = webView.url?.host?.lowercased() ?? ""
-        if !onService, !sentToSignIn, ["www.google.com", "google.com", "workspace.google.com"].contains(host) {
+        let marketing: Set<String> = ["www.google.com", "google.com", "workspace.google.com",
+                                      "www.microsoft.com", "microsoft.com", "www.office.com", "outlook.com", "www.outlook.com"]
+        if !onService, !sentToSignIn, marketing.contains(host) {
             sentToSignIn = true
-            webView.load(URLRequest(url: signInURL))
+            webView.load(URLRequest(url: account.signInURL(for: service)))
         }
     }
 
@@ -88,7 +84,7 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
         if action.shouldPerformDownload { return .download }
         guard action.navigationType == .linkActivated, Links.isWeb(url) else { return .allow }
 
-        let target = Links.unwrapGoogleRedirect(url)
+        let target = Links.unwrapRedirect(url)
         if Links.isAuth(target) { return .allow }
         if let s = Links.service(for: target) {
             if s == service { return .allow }
@@ -116,12 +112,12 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = action.request.url, Links.isWeb(url) {
-            let target = Links.unwrapGoogleRedirect(url)
+            let target = Links.unwrapRedirect(url)
             if let s = Links.service(for: target), s != service {
                 AppModel.shared.route(target, account: account.id, service: s)
                 return nil
             }
-            if Links.service(for: target) == service || Links.isAuth(target) || Links.isGoogleContent(target) {
+            if Links.service(for: target) == service || Links.isAuth(target) || Links.isProviderContent(target) {
                 // Window appears once the response shows it's a page or a previewable file, never for a plain download.
                 return Popup.open(configuration: configuration, account: account, service: service, showNow: false).webView
             }
@@ -198,6 +194,7 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.isInspectable = !Updater.enabled
+        WebExtensionsHost.shared.webViewCreated(webView)
         titleObservation = webView.observe(\.title, options: [.new]) { [weak self] wv, _ in
             MainActor.assumeIsolated {
                 guard let self, let t = wv.title, !t.isEmpty else { return }
@@ -234,10 +231,14 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
         w.center()
         w.makeKeyAndOrderFront(nil)
         window = w
+        WebExtensionsHost.shared.windowCreated(w)
+        WebExtensionsHost.shared.webViewActivated(webView, in: w)
         if previewing { addPreviewToolbar() }
     }
 
     private func finish() {
+        WebExtensionsHost.shared.webViewClosed(webView)
+        if let w = window { WebExtensionsHost.shared.windowClosed(w) }
         window?.delegate = nil
         window?.close()
         window = nil
@@ -305,7 +306,7 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
         }
         if action.shouldPerformDownload { return .download }
         guard Links.isWeb(url) else { return .allow }
-        let target = Links.unwrapGoogleRedirect(url)
+        let target = Links.unwrapRedirect(url)
 
         if window == nil {
             // First real navigation of a blank popup: keep Google pages here, send the rest out.
@@ -313,10 +314,11 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
                 AppModel.shared.route(target, account: account.id, service: s)
                 finish(); return .cancel
             }
-            if Links.service(for: target) != nil || Links.isAuth(target) || Links.isGoogleContent(target) {
+            if Links.service(for: target) != nil || Links.isAuth(target) || Links.isProviderContent(target) {
                 return .allow   // shown once the response arrives (a download needs no window)
             }
-            if Links.host(target, is: "google.com") && action.navigationType != .linkActivated {
+            let hop = ["google.com", "microsoft.com", "live.com", "office.com", "microsoftonline.com"]
+            if hop.contains(where: { Links.host(target, is: $0) }) && action.navigationType != .linkActivated {
                 return .allow   // intermediate Google hop, wait for the final URL
             }
             Links.openExternally(target)
@@ -324,7 +326,7 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
         }
 
         if action.navigationType == .linkActivated, Links.service(for: target) == nil,
-           !Links.isAuth(target), !Links.isGoogleContent(target) {
+           !Links.isAuth(target), !Links.isProviderContent(target) {
             Links.openExternally(target)
             return .cancel
         }
@@ -382,7 +384,7 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = action.request.url, Links.isWeb(url), Links.service(for: url) == nil,
-           !Links.isAuth(url), !Links.isGoogleContent(url) {
+           !Links.isAuth(url), !Links.isProviderContent(url) {
             Links.openExternally(url); return nil
         }
         let sized = windowFeatures.width != nil || windowFeatures.height != nil
@@ -410,6 +412,8 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
     }
 
     func windowWillClose(_ notification: Notification) {
+        WebExtensionsHost.shared.webViewClosed(webView)
+        if let w = window { WebExtensionsHost.shared.windowClosed(w) }
         window = nil
         webView.stopLoading()
         Popup.live.remove(self)

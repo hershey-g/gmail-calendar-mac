@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds Mail for Gmail.app and Calendar for Google.app from one codebase.
+# Builds Mailroom.app (mail + calendar) with Dayroom.app (calendar on its own) tucked inside it.
 #
-#   ./build.sh                 build the public apps into build/public
+#   ./build.sh                 build into build/public
 #   ./build.sh --install       ...and install to ~/Applications
 #   ./build.sh --run           ...install and (re)launch
 #   ./build.sh --personal ...  same, as "Gmail" / "Google Calendar" with separate settings
@@ -24,15 +24,15 @@ for a in "$@"; do
 done
 [ $RELEASE = 1 ] && FLAVOR=public
 
-#       name                   exec (max 15 chars) bundle id                        url scheme
+#       name                   exec (max 15 chars) bundle id                 url scheme  icon
 if [ $FLAVOR = public ]; then
-  SUITE=com.hersheyg.googleapps; UPDATES=true
-  MAIL=("Mail for Gmail"       MailForGmail       com.hersheyg.mailforgmail         mailforgmail)
-  CAL=("Calendar for Google"   CalForGoogle       com.hersheyg.calendarforgoogle    calendarforgoogle)
+  SUITE=com.hersheyg.mailroom.shared; UPDATES=true
+  MAIL=("Mailroom"             Mailroom           com.hersheyg.mailroom      mailroom    mailroom)
+  CAL=("Dayroom"               Dayroom            com.hersheyg.dayroom       dayroom     dayroom)
 else
   SUITE=com.hersheyg.personalapps; UPDATES=false   # personal copies never pull the public installer
-  MAIL=("Gmail"                Gmail              com.hersheyg.gmail                hgmail)
-  CAL=("Google Calendar"       GoogleCalendar     com.hersheyg.calendar             hgcalendar)
+  MAIL=("Gmail"                Gmail              com.hersheyg.gmail         hgmail      mail)
+  CAL=("Google Calendar"       GoogleCalendar     com.hersheyg.calendar      hgcalendar  calendar)
 fi
 
 OUT="build/$FLAVOR"
@@ -51,7 +51,8 @@ else
 fi
 
 swiftc -O -swift-version 5 -sdk "$SDK" Tools/mkicon/main.swift Sources/IconArt.swift -o build/obj/mkicon
-make_icns() {  # $1 = mail|calendar
+make_icns() {  # $1 = mail|calendar|mailroom|dayroom
+  [ -f "build/icons/$1.icns" ] && return
   local set="build/icons/$1.iconset"; mkdir -p "$set"
   build/obj/mkicon "$1" "build/icons/$1-1024.png"
   for s in 16 32 128 256 512; do
@@ -72,30 +73,38 @@ if [ $RELEASE = 1 ]; then
   echo "Signing with: $APP_SIGN / $PKG_SIGN"
 fi
 
-bundle() {  # service, then self: name exec id scheme, then sibling: name id scheme
-  local svc=$1 name=$2 exe=$3 id=$4 scheme=$5 sibname=$6 sibid=$7 sibscheme=$8
-  local app="$OUT/$name.app"
+bundle() {  # role, then self: name exec id scheme icon, then sibling: name id scheme, then output dir
+  local svc=$1 name=$2 exe=$3 id=$4 scheme=$5 icon=$6 sibname=$7 sibid=$8 sibscheme=$9 dir=${10}
+  local app="$dir/$name.app"
+  local updates=$UPDATES; [ "$svc" = calendar ] && updates=false   # the calendar app is kept current by Mailroom
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp build/obj/app "$app/Contents/MacOS/$exe"
   sed -e "s/__ID__/$id/g" -e "s/__NAME__/$name/g" -e "s/__EXEC__/$exe/g" -e "s/__SERVICE__/$svc/g" \
       -e "s/__SCHEME__/$scheme/g" -e "s/__SIBNAME__/$sibname/g" -e "s/__SIBID__/$sibid/g" \
       -e "s/__SIBSCHEME__/$sibscheme/g" -e "s/__SUITE__/$SUITE/g" -e "s/__VERSION__/$VERSION/g" \
-      -e "s/__BUILD__/$BUILD/g" -e "s/__UPDATES__/$UPDATES/g" Resources/Info.plist > "$app/Contents/Info.plist"
-  make_icns "$svc"
-  cp "build/icons/$svc.icns" "$app/Contents/Resources/AppIcon.icns"
+      -e "s/__BUILD__/$BUILD/g" -e "s/__UPDATES__/$updates/g" -e "s/__ICON__/$icon/g" Resources/Info.plist > "$app/Contents/Info.plist"
+  make_icns "$icon"
+  cp "build/icons/$icon.icns" "$app/Contents/Resources/AppIcon.icns"
   if [ -n "$APP_SIGN" ]; then
     codesign --force --options runtime --timestamp --entitlements Resources/App.entitlements --sign "$APP_SIGN" "$app"
   else
     codesign --force --sign - --identifier "$id" "$app"
   fi
 }
-bundle mail     "${MAIL[@]}" "${CAL[0]}"  "${CAL[2]}"  "${CAL[3]}"
-bundle calendar "${CAL[@]}"  "${MAIL[0]}" "${MAIL[2]}" "${MAIL[3]}"
+# Calendar app first (signed), then embedded in the mail app before the mail app is signed.
+bundle calendar "${CAL[@]}"  "${MAIL[0]}" "${MAIL[2]}" "${MAIL[3]}" "$OUT"
+EMBED="$OUT/${MAIL[0]}.app/Contents/Library/Calendar"
+mkdir -p "$EMBED"
+ditto "$OUT/${CAL[0]}.app" "$EMBED/${CAL[0]}.app"
+bundle mail     "${MAIL[@]}" "${CAL[0]}"  "${CAL[2]}"  "${CAL[3]}" "$OUT"
 echo "Built $FLAVOR $VERSION ($BUILD) in $OUT"
 
 if [ $INSTALL = 1 ]; then
   mkdir -p "$HOME/Applications"
-  for pair in "${MAIL[0]}:${MAIL[1]}" "${CAL[0]}:${CAL[1]}"; do
+  INSTALL_LIST=("${MAIL[0]}:${MAIL[1]}")
+  # Personal flavor keeps its standalone calendar app installed; public Mailroom installs Dayroom on request.
+  [ $FLAVOR = personal ] && INSTALL_LIST+=("${CAL[0]}:${CAL[1]}")
+  for pair in "${INSTALL_LIST[@]}"; do
     name="${pair%%:*}"; exe="${pair#*:}"; dest="$HOME/Applications/$name.app"
     [ $RUN = 1 ] && { pkill -x "$exe" 2>/dev/null || true; sleep 0.5; }
     rm -rf "$dest"
@@ -109,14 +118,13 @@ fi
 if [ $RELEASE = 1 ]; then
   ROOT=build/pkgroot; mkdir -p "$ROOT" dist
   ditto "$OUT/${MAIL[0]}.app" "$ROOT/${MAIL[0]}.app"
-  ditto "$OUT/${CAL[0]}.app" "$ROOT/${CAL[0]}.app"
   pkgbuild --analyze --root "$ROOT" build/components.plist >/dev/null
   n=$(/usr/libexec/PlistBuddy -c "Print" build/components.plist | grep -c "BundleIsRelocatable")
   for ((i=0; i<n; i++)); do /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" build/components.plist; done
   pkgbuild --root "$ROOT" --component-plist build/components.plist --install-location /Applications \
-    --identifier com.hersheyg.googleapps.apps --version "$VERSION" --scripts Installer/scripts build/apps.pkg >/dev/null
+    --identifier com.hersheyg.mailroom.app --version "$VERSION" --scripts Installer/scripts build/apps.pkg >/dev/null
   sed "s/__VERSION__/$VERSION/g" Installer/distribution.xml > build/distribution.xml
-  PKG="dist/Mail-and-Calendar-for-Google.pkg"
+  PKG="dist/Mailroom.pkg"
   rm -f "$PKG"
   productbuild --distribution build/distribution.xml --resources Installer/resources --package-path build \
     --sign "$PKG_SIGN" --timestamp "$PKG"

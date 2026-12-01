@@ -2,21 +2,27 @@ import SwiftUI
 import ServiceManagement
 import UserNotifications
 
-let projectPage = URL(string: "https://hersheyg.com/tools/mail-calendar-for-google?ref=mail-calendar-app")!
+let projectPage = URL(string: "https://hersheyg.com/tools/mailroom?ref=mailroom-app")!
 /// "Built by Hersheyg" always opens the home page, so people can see who built it.
-let authorPage = URL(string: "https://hersheyg.com/?ref=mail-calendar-app")!
-let sourcePage = URL(string: "https://github.com/hershey-g/gmail-calendar-mac")!
+let authorPage = URL(string: "https://hersheyg.com/?ref=mailroom-app")!
+let sourcePage = URL(string: "https://github.com/hershey-g/mailroom")!
 
 // MARK: - Settings window
 
 struct SettingsView: View {
+    @ObservedObject private var store = AccountStore.shared
+
     var body: some View {
         TabView {
             AccountsSettings()
                 .tabItem { Label("Accounts", systemImage: "person.2") }
-            if Service.current == .calendar {
+            if AppRole.current == .calendar || !store.separateCalendar {
                 RemindersSettings()
                     .tabItem { Label("Reminders", systemImage: "bell") }
+            }
+            if WebExtensionsHost.shared.isSupported {
+                ExtensionsSettingsView()
+                    .tabItem { Label("Extensions", systemImage: "puzzlepiece.extension") }
             }
             GeneralSettings()
                 .tabItem { Label("General", systemImage: "gearshape") }
@@ -29,6 +35,7 @@ struct AccountsSettings: View {
     @ObservedObject private var store = AccountStore.shared
     @State private var newEmail = ""
     @State private var newLabel = ""
+    @State private var newProvider: Provider = .google
     @State private var removing: Account?
 
     var body: some View {
@@ -43,12 +50,16 @@ struct AccountsSettings: View {
             } header: {
                 Text("Accounts")
             } footer: {
-                Text("\(Service.mail.appName) and \(Service.calendar.appName) share this list. Each app signs in to Google on its own.")
+                Text("Mail and calendar share one sign-in per account. \(AppRole.calendarAppName), if you use it, signs in on its own and shares this list.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
             Section("Add an account") {
                 TextField("Email", text: $newEmail, prompt: Text("you@example.com"))
+                    .onChange(of: newEmail) { _, e in if let g = Provider.guess(for: e) { newProvider = g } }
+                Picker("Type", selection: $newProvider) {
+                    ForEach(Provider.allCases) { Text($0.title).tag($0) }
+                }
                 TextField("Label", text: $newLabel, prompt: Text("Optional, like Work or Personal"))
                 HStack {
                     Spacer()
@@ -72,7 +83,7 @@ struct AccountsSettings: View {
     }
 
     private func add() {
-        if store.add(email: newEmail, label: newLabel) != nil {
+        if store.add(email: newEmail, label: newLabel, provider: newProvider) != nil {
             newEmail = ""; newLabel = ""
         }
     }
@@ -99,17 +110,17 @@ struct AccountRow: View {
                     .onSubmit(saveLabel)
                     .onDisappear(perform: saveLabel)
                     .onChange(of: account.label) { _, new in label = new }
-                Text(account.email.lowercased())
+                Text("\(account.email.lowercased())  ·  \(account.provider.short)")
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if Service.current == .mail {
+            if AppRole.current == .mail {
                 Picker("Alerts", selection: Binding(
                     get: { account.alerts },
                     set: { var a = account; a.alerts = $0; AccountStore.shared.update(a) }
                 )) {
-                    ForEach(AlertMode.allCases) { Text($0.title).tag($0) }
+                    ForEach(AlertMode.allCases) { Text($0.title(for: account.provider)).tag($0) }
                 }
                 .labelsHidden()
                 .frame(width: 150)
@@ -157,6 +168,7 @@ struct RemindersSettings: View {
 }
 
 struct GeneralSettings: View {
+    @ObservedObject private var store = AccountStore.shared
     @State private var launchAtLogin = LoginItem.isEnabled
     @AppStorage("autoUpdate") private var autoUpdate = true
     @State private var checking = false
@@ -167,12 +179,27 @@ struct GeneralSettings: View {
             if !notificationsOn {
                 Section {
                     HStack {
-                        Label(Service.current == .mail ? "Notifications are off, so new mail won't alert you."
+                        Label(AppRole.current == .mail ? "Notifications are off, so new mail and meeting alerts won't show."
                                                        : "Notifications are off, so meeting reminders won't show.",
                               systemImage: "bell.slash")
                         Spacer()
                         Button("Turn On…") { Notifs.openSettings() }
                     }
+                }
+            }
+            if AppRole.current == .mail && CalendarApp.isAvailable {
+                Section {
+                    Toggle("Give Calendar its own app (\(AppRole.calendarAppName))", isOn: Binding(
+                        get: { store.separateCalendar },
+                        set: { $0 ? CalendarApp.enable() : CalendarApp.disable() }
+                    ))
+                } header: {
+                    Text("Calendar")
+                } footer: {
+                    Text(store.separateCalendar
+                         ? "\(AppRole.calendarAppName) has its own window and Dock icon, and handles meeting reminders. It signs in once on its own."
+                         : "Calendar is a tab in this window (⌥⌘2). Turn this on to get it as a separate app with its own Dock icon.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section {
@@ -231,8 +258,8 @@ enum Notifs {
         guard await !isOn(), !UserDefaults.standard.bool(forKey: "notifWarningMuted") else { return }
         await UI.whenActive()
         let a = NSAlert()
-        a.messageText = "Notifications are off for \(Service.current.appName)"
-        a.informativeText = Service.current == .mail
+        a.messageText = "Notifications are off for \(AppRole.current.name)"
+        a.informativeText = AppRole.current == .mail
             ? "New mail won't alert you until you allow notifications in System Settings."
             : "Meeting reminders won't show until you allow notifications in System Settings."
         a.addButton(withTitle: "Open Notification Settings")
@@ -249,6 +276,7 @@ enum Notifs {
 struct AddAccountView: View {
     @State private var email = ""
     @State private var label = ""
+    @State private var provider: Provider = .google
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -256,9 +284,9 @@ struct AddAccountView: View {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
                 .frame(width: 104, height: 104)
-            Text("Add your Google account")
+            Text("Add your email account")
                 .font(.title2.weight(.semibold))
-            Text("Sign-in goes straight to Google. Add more accounts any time in Settings.")
+            Text("Gmail or Outlook. Sign-in goes straight to Google or Microsoft. Add more accounts any time in Settings.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 340)
@@ -267,6 +295,11 @@ struct AddAccountView: View {
                     .textFieldStyle(.roundedBorder)
                     .focused($focused)
                     .onSubmit(add)
+                    .onChange(of: email) { _, e in if let g = Provider.guess(for: e) { provider = g } }
+                Picker("", selection: $provider) {
+                    ForEach(Provider.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
                 TextField("Label, like Work or Personal (optional)", text: $label)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(add)
@@ -289,7 +322,7 @@ struct AddAccountView: View {
     }
 
     private func add() {
-        guard let a = AccountStore.shared.add(email: email, label: label) else { return }
+        guard let a = AccountStore.shared.add(email: email, label: label, provider: provider) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { AppModel.shared.select(a.id) }
     }
 }
