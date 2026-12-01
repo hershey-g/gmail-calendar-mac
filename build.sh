@@ -24,11 +24,11 @@ for a in "$@"; do
 done
 [ $RELEASE = 1 ] && FLAVOR=public
 
-#       name                   exec               bundle id                         url scheme
+#       name                   exec (max 15 chars) bundle id                        url scheme
 if [ $FLAVOR = public ]; then
   SUITE=com.hersheyg.googleapps; UPDATES=true
   MAIL=("Mail for Gmail"       MailForGmail       com.hersheyg.mailforgmail         mailforgmail)
-  CAL=("Calendar for Google"   CalendarForGoogle  com.hersheyg.calendarforgoogle    calendarforgoogle)
+  CAL=("Calendar for Google"   CalForGoogle       com.hersheyg.calendarforgoogle    calendarforgoogle)
 else
   SUITE=com.hersheyg.personalapps; UPDATES=false   # personal copies never pull the public installer
   MAIL=("Gmail"                Gmail              com.hersheyg.gmail                hgmail)
@@ -63,7 +63,14 @@ make_icns() {  # $1 = mail|calendar
 
 APP_SIGN=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)
 PKG_SIGN=$(security find-identity -v -p basic | sed -n 's/.*"\(Developer ID Installer:[^"]*\)".*/\1/p' | head -1)
-[ $RELEASE = 1 ] && echo "App signing: ${APP_SIGN:-ad-hoc (no Developer ID Application cert)}"
+if [ $RELEASE = 1 ]; then
+  if [ -z "$APP_SIGN" ] || [ -z "$PKG_SIGN" ]; then
+    echo "ERROR: --release needs Developer ID Application and Developer ID Installer certificates"; exit 1
+  fi
+  xcrun notarytool history --keychain-profile notary >/dev/null 2>&1 || {
+    echo "ERROR: no 'notary' keychain profile (xcrun notarytool store-credentials notary ...)"; exit 1; }
+  echo "Signing with: $APP_SIGN / $PKG_SIGN"
+fi
 
 bundle() {  # service, then self: name exec id scheme, then sibling: name id scheme
   local svc=$1 name=$2 exe=$3 id=$4 scheme=$5 sibname=$6 sibid=$7 sibscheme=$8
@@ -77,7 +84,7 @@ bundle() {  # service, then self: name exec id scheme, then sibling: name id sch
   make_icns "$svc"
   cp "build/icons/$svc.icns" "$app/Contents/Resources/AppIcon.icns"
   if [ -n "$APP_SIGN" ]; then
-    codesign --force --options runtime --timestamp --sign "$APP_SIGN" "$app"
+    codesign --force --options runtime --timestamp --entitlements Resources/App.entitlements --sign "$APP_SIGN" "$app"
   else
     codesign --force --sign - --identifier "$id" "$app"
   fi
@@ -111,20 +118,12 @@ if [ $RELEASE = 1 ]; then
   sed "s/__VERSION__/$VERSION/g" Installer/distribution.xml > build/distribution.xml
   PKG="dist/Mail-and-Calendar-for-Google.pkg"
   rm -f "$PKG"
-  if [ -n "$PKG_SIGN" ]; then
-    productbuild --distribution build/distribution.xml --resources Installer/resources --package-path build \
-      --sign "$PKG_SIGN" --timestamp "$PKG"
-  else
-    echo "WARNING: no Developer ID Installer cert, installer is unsigned"
-    productbuild --distribution build/distribution.xml --resources Installer/resources --package-path build "$PKG"
-  fi
-  if [ -n "$PKG_SIGN" ] && xcrun notarytool history --keychain-profile notary >/dev/null 2>&1; then
-    xcrun notarytool submit "$PKG" --keychain-profile notary --wait
-    xcrun stapler staple "$PKG"
-    spctl -a -vv -t install "$PKG" || true
-  else
-    echo "WARNING: not notarized (needs Developer ID certs and the 'notary' keychain profile)"
-  fi
+  productbuild --distribution build/distribution.xml --resources Installer/resources --package-path build \
+    --sign "$PKG_SIGN" --timestamp "$PKG"
+  OUTPUT=$(xcrun notarytool submit "$PKG" --keychain-profile notary --wait 2>&1); echo "$OUTPUT"
+  echo "$OUTPUT" | grep -q "status: Accepted" || { echo "ERROR: notarization failed"; exit 1; }
+  xcrun stapler staple "$PKG"
+  spctl -a -vv -t install "$PKG"
   shasum -a 256 "$PKG"
   echo "Release: $PKG"
 fi

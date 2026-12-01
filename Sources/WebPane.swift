@@ -38,7 +38,7 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
-        webView.isInspectable = true
+        webView.isInspectable = !Updater.enabled   // dev/personal builds only
         titleObservation = webView.observe(\.title, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.onTitleChange?() }
         }
@@ -176,6 +176,7 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
     private var window: NSWindow?
     private var titleObservation: NSKeyValueObservation?
     private var previewing = false     // showing a file (PDF, image), not a Google page
+    private var downloading = false    // a download started from this popup is still running
 
     static func open(configuration: WKWebViewConfiguration, account: Account, service: Service, showNow: Bool) -> Popup {
         let p = Popup(configuration: configuration, account: account, service: service)
@@ -196,7 +197,7 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        webView.isInspectable = true
+        webView.isInspectable = !Updater.enabled
         titleObservation = webView.observe(\.title, options: [.new]) { [weak self] wv, _ in
             MainActor.assumeIsolated {
                 guard let self, let t = wv.title, !t.isEmpty else { return }
@@ -205,8 +206,12 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
         }
     }
 
+    static func closeAll(account id: String) {
+        for p in live where p.account.id == id { p.finish() }
+    }
+
     private func checkBlank() {
-        guard window == nil, Popup.live.contains(self) else { return }
+        guard window == nil, !downloading, Popup.live.contains(self) else { return }
         if webView.url.map(Links.isWeb) == true || webView.isLoading { return }
         webView.evaluateJavaScript("document.body ? document.body.innerHTML.length : 0") { [weak self] r, _ in
             MainActor.assumeIsolated {
@@ -310,7 +315,7 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
             if Links.service(for: target) != nil || Links.isAuth(target) || Links.isGoogleContent(target) {
                 return .allow   // shown once the response arrives (a download needs no window)
             }
-            if (target.host ?? "").hasSuffix("google.com") && action.navigationType != .linkActivated {
+            if Links.host(target, is: "google.com") && action.navigationType != .linkActivated {
                 return .allow   // intermediate Google hop, wait for the final URL
             }
             Links.openExternally(target)
@@ -342,11 +347,35 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegat
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        download.delegate = Downloads.shared
+        adopt(download)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        adopt(download)
+    }
+
+    /// A windowless popup that only existed to deliver a download goes away once the download ends.
+    private func adopt(_ download: WKDownload) {
         download.delegate = Downloads.shared
+        downloading = true
+        Downloads.shared.onEnd(download) { [weak self] in
+            guard let self else { return }
+            self.downloading = false
+            guard self.window == nil else { return }
+            self.finish()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if window == nil { checkBlank() }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if window == nil { checkBlank() }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if window == nil { checkBlank() }
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
@@ -396,6 +425,11 @@ final class Downloads: NSObject, WKDownloadDelegate {
     static let shared = Downloads()
     private var destinations: [ObjectIdentifier: URL] = [:]
     private var afterActions: [ObjectIdentifier: After] = [:]
+    private var endHandlers: [ObjectIdentifier: () -> Void] = [:]
+
+    func onEnd(_ download: WKDownload, _ handler: @escaping () -> Void) {
+        endHandlers[ObjectIdentifier(download)] = handler
+    }
 
     static func isAttachment(_ response: URLResponse) -> Bool {
         guard let http = response as? HTTPURLResponse,
@@ -435,6 +469,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
 
     func downloadDidFinish(_ download: WKDownload) {
         let key = ObjectIdentifier(download)
+        endHandlers.removeValue(forKey: key)?()
         let action = afterActions.removeValue(forKey: key) ?? .nothing
         guard let dest = destinations.removeValue(forKey: key) else { return }
         // Bounces the Downloads stack in the Dock, same as Safari.
@@ -450,6 +485,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
         let key = ObjectIdentifier(download)
         destinations.removeValue(forKey: key)
         afterActions.removeValue(forKey: key)
+        endHandlers.removeValue(forKey: key)?()
     }
 }
 

@@ -97,7 +97,8 @@ struct AccountRow: View {
                     .textFieldStyle(.plain)
                     .font(.body.weight(.medium))
                     .onSubmit(saveLabel)
-                    .onChange(of: label) { _, _ in saveLabel() }
+                    .onDisappear(perform: saveLabel)
+                    .onChange(of: account.label) { _, new in label = new }
                 Text(account.email.lowercased())
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)

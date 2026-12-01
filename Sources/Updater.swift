@@ -87,10 +87,33 @@ final class Updater {
             let dest = FileManager.default.temporaryDirectory.appendingPathComponent("Mail-and-Calendar-for-Google-\(version).pkg")
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.moveItem(at: tmp, to: dest)
+            guard Self.isTrustedInstaller(dest) else {
+                try? FileManager.default.removeItem(at: dest)
+                info("Update not installed", "The download wasn't signed by Hersheyg, so it was discarded.")
+                return
+            }
             NSWorkspace.shared.open(dest)   // macOS Installer takes it from here
         } catch {
             info("Update download failed", error.localizedDescription)
         }
+    }
+
+    /// Only open installers signed with Hersheyg's Developer ID (team 3L9KVW55SQ) and notarized by Apple.
+    static let teamID = "3L9KVW55SQ"
+    static func isTrustedInstaller(_ pkg: URL) -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/pkgutil")
+        p.arguments = ["--check-signature", pkg.path]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        do { try p.run() } catch { return false }
+        p.waitUntilExit()
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return p.terminationStatus == 0
+            && out.contains("Developer ID Installer:")
+            && out.contains("(\(teamID))")
+            && out.contains("Notarization: trusted by the Apple notary service")
     }
 
     private func info(_ title: String, _ text: String) {

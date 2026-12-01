@@ -22,6 +22,10 @@
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHumanReadableCopyright</key><string>Built by Hersheyg. Not affiliated with Google.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Google Meet and Chat calls inside Gmail and Calendar use your camera.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Google Meet and Chat calls inside Gmail and Calendar use your microphone.</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

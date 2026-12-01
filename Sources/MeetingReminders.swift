@@ -60,6 +60,7 @@ final class MeetingReminders {
             .store(in: &cancellables)
         NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
             .map { _ in "\(ReminderSettings.leadMinutes)|\(ReminderSettings.atStart)" }
+            .prepend("\(ReminderSettings.leadMinutes)|\(ReminderSettings.atStart)")
             .removeDuplicates()
             .dropFirst()
             .debounce(for: .seconds(1), scheduler: RunLoop.main)
@@ -229,9 +230,18 @@ final class MeetingReminders {
         let center = UNUserNotificationCenter.current()
         let wanted = Set(requests.map(\.identifier))
         let pending = await center.pendingNotificationRequests().map(\.identifier)
+        // An id is mtg-<account>-<event>-<start>-<kind>. The same meeting can sit under two accounts;
+        // whichever one we keep now, drop the other account's copy so it never fires twice.
+        func split(_ id: String) -> (account: String, rest: String)? {
+            guard let a = accounts.first(where: { id.hasPrefix("mtg-\($0.id)-") }) else { return nil }
+            return (a.id, String(id.dropFirst("mtg-\(a.id)-".count)))
+        }
+        let wantedRest = Set(requests.compactMap { split($0.identifier)?.rest })
         let stale = pending.filter { id in
-            id.hasPrefix("mtg-") && !wanted.contains(id) && okAccounts.contains(where: { id.hasPrefix("mtg-\($0)-") })
-        } + pending.filter { id in id.hasPrefix("mtg-") && !accounts.contains(where: { id.hasPrefix("mtg-\($0.id)-") }) }
+            guard id.hasPrefix("mtg-"), !wanted.contains(id) else { return false }
+            guard let parts = split(id) else { return true }                  // account no longer exists
+            return okAccounts.contains(parts.account) || wantedRest.contains(parts.rest)
+        }
         center.removePendingNotificationRequests(withIdentifiers: stale)
         for r in requests { try? await center.add(r) }
     }

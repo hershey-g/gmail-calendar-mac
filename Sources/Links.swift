@@ -3,6 +3,12 @@ import AppKit
 enum Links {
     static let authHosts: Set<String> = ["accounts.google.com", "accounts.youtube.com", "consent.google.com"]
 
+    /// True for the domain itself or a real subdomain of it (never "evil-google.com").
+    static func host(_ url: URL, is domain: String) -> Bool {
+        let h = url.host?.lowercased() ?? ""
+        return h == domain || h.hasSuffix("." + domain)
+    }
+
     static func isWeb(_ url: URL) -> Bool { ["http", "https"].contains(url.scheme?.lowercased() ?? "") }
     static func isInternal(_ url: URL) -> Bool { ["about", "blob", "data", "javascript"].contains(url.scheme?.lowercased() ?? "") }
 
@@ -17,8 +23,7 @@ enum Links {
     static func isAuth(_ url: URL) -> Bool { authHosts.contains(url.host?.lowercased() ?? "") }
 
     static func isGoogleContent(_ url: URL) -> Bool {
-        let h = url.host?.lowercased() ?? ""
-        return h.hasSuffix("googleusercontent.com")
+        host(url, is: "googleusercontent.com")
     }
 
     /// Gmail wraps outbound links as https://www.google.com/url?q=<target>. Unwrap to the real target.
@@ -57,8 +62,10 @@ enum Links {
         guard let text, !text.isEmpty,
               let re = try? NSRegularExpression(pattern: #"https?://[A-Za-z0-9.-]*zoom\.us/[^\s"'<>)\]]+"#) else { return nil }
         let range = NSRange(text.startIndex..., in: text)
-        guard let m = re.firstMatch(in: text, range: range), let r = Range(m.range, in: text) else { return nil }
-        return URL(string: String(text[r]))
+        for m in re.matches(in: text, range: range) {
+            if let r = Range(m.range, in: text), let u = URL(string: String(text[r])), isZoom(u) { return u }
+        }
+        return nil
     }
 
     /// Opens a link outside the app. Zoom meeting links go straight into the Zoom app.

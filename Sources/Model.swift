@@ -125,7 +125,17 @@ final class AccountStore: ObservableObject {
         save()
     }
 
+    /// Sign-ins to wipe. Kept in the shared suite so the other app wipes its own copy too,
+    /// even if it wasn't running when the account was removed.
+    var removedStores: [UUID] {
+        (defaults.stringArray(forKey: "removedStores") ?? []).compactMap(UUID.init(uuidString:))
+    }
+
     func remove(_ id: String) {
+        if let a = find(id) {
+            let list = Set((defaults.stringArray(forKey: "removedStores") ?? []) + [a.storeID.uuidString])
+            defaults.set(Array(list), forKey: "removedStores")
+        }
         accounts.removeAll { $0.id == id }
         save()
     }
@@ -161,23 +171,47 @@ final class AppModel: ObservableObject {
     func bootstrap() {
         isReady = true
         syncPanes(store.accounts)
+        purgeRemovedStores()
         store.$accounts
             .dropFirst()
             .receive(on: RunLoop.main)
-            .sink { [weak self] list in self?.syncPanes(list) }
+            .sink { [weak self] list in self?.syncPanes(list); self?.purgeRemovedStores() }
             .store(in: &cancellables)
+    }
+
+    /// Clears cookies and site data for removed accounts, then deletes the store.
+    /// removeData works while a store is still referenced; remove(forIdentifier:) needs it unused, so retry it.
+    static func wipe(_ store: WKWebsiteDataStore, id: UUID) async {
+        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        for attempt in 0..<5 {
+            try? await Task.sleep(for: .seconds(2 + attempt * 3))
+            if (try? await WKWebsiteDataStore.remove(forIdentifier: id)) != nil { return }
+        }
+    }
+
+    private func purgeRemovedStores() {
+        let live = Set(store.accounts.map(\.storeID))
+        for id in store.removedStores where !live.contains(id) {
+            Task {
+                let existing = await WKWebsiteDataStore.allDataStoreIdentifiers
+                guard existing.contains(id) else { return }
+                await Self.wipe(WKWebsiteDataStore(forIdentifier: id), id: id)
+            }
+        }
     }
 
     /// Keeps one live web view per account; tears down (and forgets the sign-in of) removed accounts.
     private func syncPanes(_ list: [Account]) {
         let ids = Set(list.map(\.id))
         for (id, pane) in panes where !ids.contains(id) {
+            Popup.closeAll(account: id)
             pane.webView.stopLoading()
             pane.webView.removeFromSuperview()
             panes[id] = nil
             unread[id] = nil
+            let dataStore = pane.webView.configuration.websiteDataStore
             let storeID = pane.account.storeID
-            Task { try? await WKWebsiteDataStore.remove(forIdentifier: storeID) }
+            Task { await Self.wipe(dataStore, id: storeID) }
         }
         for a in list where panes[a.id] == nil {
             panes[a.id] = WebPane(service: service, account: a, store: WKWebsiteDataStore(forIdentifier: a.storeID))
@@ -225,7 +259,7 @@ final class AppModel: ObservableObject {
         let acct = items.first { $0.name == "account" }?.value.flatMap { store.find($0)?.id } ?? accountID
         guard let acct else { (NSApp.delegate as? AppDelegate)?.showMain(); return }
         if let raw = items.first(where: { $0.name == "url" })?.value, let target = URL(string: raw),
-           Links.service(for: target) == service {
+           target.scheme?.lowercased() == "https", Links.service(for: target) == service {
             route(target, account: acct, service: service)
         } else {
             select(acct)

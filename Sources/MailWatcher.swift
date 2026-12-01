@@ -76,13 +76,13 @@ final class MailWatcher {
 
     /// "Inbox (1,204) - x@y.com - Gmail" -> 1204, "Inbox - ..." -> 0, anything else -> nil.
     static func inboxCount(fromTitle title: String?) -> Int? {
-        guard let t = title, t.hasPrefix("Inbox") else { return nil }
-        let rest = t.dropFirst("Inbox".count)
-        if rest.hasPrefix(" ("), let close = rest.firstIndex(of: ")") {
-            let digits = rest[rest.index(rest.startIndex, offsetBy: 2)..<close].filter(\.isNumber)
-            return Int(digits)
-        }
-        return 0
+        // Only the inbox view's own title, never an email whose subject happens to start with "Inbox".
+        guard let first = title?.components(separatedBy: " - ").first else { return nil }
+        if first == "Inbox" { return 0 }
+        guard first.hasPrefix("Inbox ("), first.hasSuffix(")") else { return nil }
+        let digits = first.dropFirst("Inbox (".count).dropLast()
+        guard !digits.isEmpty, digits.allSatisfy({ $0.isNumber || $0 == "," }) else { return nil }
+        return Int(digits.filter(\.isNumber))
     }
 
     private func fetch(_ path: String) async -> String? {
@@ -124,6 +124,12 @@ final class MailWatcher {
 
         // Seen-list per mode, so switching modes never replays old mail.
         let key = mode == .important ? "seenImportant.\(accountID)" : "seenAll.\(accountID)"
+        // Coming back to a mode after a while: start its seen-list fresh instead of replaying old mail.
+        let modeKey = "alertMode.\(accountID)"
+        if UserDefaults.standard.string(forKey: modeKey) != mode.rawValue {
+            UserDefaults.standard.removeObject(forKey: key)
+            UserDefaults.standard.set(mode.rawValue, forKey: modeKey)
+        }
         let stored = UserDefaults.standard.stringArray(forKey: key)
         var seen = Set(stored ?? [])
         let ids = feed.entries.map(\.id)
