@@ -245,7 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     private func refreshExtensionItems() {
         guard let tb = window?.toolbar else { return }
         let ext = Set(WebExtensionsHost.shared.toolbarItemIdentifiers)
-        for i in stride(from: tb.items.count - 1, through: 0, by: -1) where tb.items[i].itemIdentifier.rawValue.hasPrefix("ext.")
+        for i in stride(from: tb.items.count - 1, through: 0, by: -1) where tb.items[i].itemIdentifier.rawValue.hasPrefix("webext.")
             || (ext.contains(tb.items[i].itemIdentifier)) {
             tb.removeItem(at: i)
         }
