@@ -120,10 +120,10 @@ struct AccountRow: View {
             Spacer()
             if AppRole.current == .mail {
                 Picker("Alerts", selection: Binding(
-                    get: { account.alerts },
+                    get: { account.provider.isMicrosoft && account.alerts == .important ? .primary : account.alerts },
                     set: { var a = account; a.alerts = $0; AccountStore.shared.update(a) }
                 )) {
-                    ForEach(AlertMode.allCases) { Text($0.title(for: account.provider)).tag($0) }
+                    ForEach(AlertMode.options(for: account.provider)) { Text($0.title(for: account.provider)).tag($0) }
                 }
                 .labelsHidden()
                 .frame(width: 150)

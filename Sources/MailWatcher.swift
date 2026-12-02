@@ -44,6 +44,7 @@ final class MailWatcher {
     private var polling = false
     private var lastPoll = Date.distantPast
     private var importantPath = "/mail/u/0/feed/atom/%5Eiim"   // ^iim = Gmail's Important marker
+    private let primaryPath = "/mail/u/0/feed/atom/%5Esmartlabel_personal"   // the Primary tab
     /// Outlook only: whether the message list route works. When it doesn't, Outlook's own web notifications stand in.
     private(set) var outlookListWorks = false
 
@@ -120,14 +121,19 @@ final class MailWatcher {
         let mode = account.alerts
         var items: [Item]?
         if account.provider == .google {
-            let titleCount = Self.inboxCount(fromTitle: pane.webView.title)
-            let inbox = (titleCount == nil || mode == .all) ? await fetch("/mail/u/0/feed/atom").flatMap(AtomFeed.parse) : nil
-            if let n = titleCount ?? inbox?.fullcount { AppModel.shared.setUnread(n, for: accountID) }
+            // Badge: unread in the Primary tab only (Gmail's "^smartlabel_personal" label).
+            let primary = await fetch(primaryPath).flatMap(AtomFeed.parse)
+            if let n = primary?.fullcount {
+                AppModel.shared.setUnread(n, for: accountID)
+            } else if let n = Self.inboxCount(fromTitle: pane.webView.title) {
+                AppModel.shared.setUnread(n, for: accountID)   // inbox tabs off: Primary is the whole inbox
+            }
             let feed: (fullcount: Int?, entries: [FeedEntry])?
             switch mode {
             case .off: feed = nil
+            case .primary: feed = primary ?? (await fetch("/mail/u/0/feed/atom").flatMap(AtomFeed.parse))
             case .important: feed = await importantFeed()
-            case .all: feed = inbox
+            case .all: feed = await fetch("/mail/u/0/feed/atom").flatMap(AtomFeed.parse)
             }
             items = feed?.entries.map { Item(id: $0.id, sender: $0.author, subject: $0.subject, preview: $0.summary,
                                              messageID: $0.messageID, link: nil) }
@@ -136,7 +142,7 @@ final class MailWatcher {
             let list = await Outlook.recentUnread(in: pane.webView, max: 25)
             outlookListWorks = list != nil
             if mode != .off {
-                items = list?.filter { mode == .all || $0.important }.map {
+                items = list?.filter { !mode.isFiltered || $0.important }.map {
                     Item(id: $0.id, sender: $0.sender, subject: $0.subject, preview: $0.preview, messageID: nil, link: $0.link)
                 }
             }
@@ -144,7 +150,7 @@ final class MailWatcher {
         guard mode != .off, let items else { return }
 
         // Seen-list per mode, so switching modes never replays old mail.
-        let key = mode == .important ? "seenImportant.\(accountID)" : "seenAll.\(accountID)"
+        let key = "seen\(mode.rawValue.capitalized).\(accountID)"
         let modeKey = "alertMode.\(accountID)"
         if UserDefaults.standard.string(forKey: modeKey) != mode.rawValue {
             UserDefaults.standard.removeObject(forKey: key)
@@ -159,15 +165,16 @@ final class MailWatcher {
         let fresh = items.filter { !seen.contains($0.id) }
         seen.formUnion(ids)
         if seen.count > 500 { seen = Set(ids) }
-        if !fresh.isEmpty { notify(fresh, account: account, important: mode == .important) }
+        if !fresh.isEmpty { notify(fresh, account: account, mode: mode) }
     }
 
-    private func notify(_ entries: [Item], account: Account, important: Bool) {
+    private func notify(_ entries: [Item], account: Account, mode: AlertMode) {
         let center = UNUserNotificationCenter.current()
         let tag = AppModel.shared.accounts.count > 1 ? " · \(account.label)" : ""
         if entries.count > 4 {
             let c = UNMutableNotificationContent()
-            let what = important ? (account.provider.isMicrosoft ? "focused" : "important") : "new"
+            let what = account.provider.isMicrosoft ? (mode.isFiltered ? "focused" : "new")
+                : (mode == .important ? "important" : "new")
             c.title = "\(entries.count) \(what) emails\(tag)"
             c.body = Array(Set(entries.map(\.sender))).prefix(5).joined(separator: ", ")
             c.sound = .default

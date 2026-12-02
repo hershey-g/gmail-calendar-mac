@@ -106,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.accountsChanged() }
             .store(in: &cancellables)
-        model.$unread
+        model.$unread.map { _ in () }.merge(with: model.$pendingInvites.map { _ in () })
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.updateSwitch() }
             .store(in: &cancellables)
@@ -219,6 +219,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         let services = model.services
         serviceSwitch.isHidden = services.count < 2 || list.isEmpty
         serviceSwitch.selectedSegment = model.service == .mail ? 0 : 1
+        let pending = model.pendingInvites
+        serviceSwitch.setLabel(pending > 0 ? "Calendar  \(pending)" : "Calendar", forSegment: 1)
+        serviceSwitch.setToolTip(pending > 0 ? "Calendar (⌥⌘2), \(pending) unanswered invite\(pending == 1 ? "" : "s")" : "Calendar (⌥⌘2)", forSegment: 1)
         syncToolbarItems()
     }
 

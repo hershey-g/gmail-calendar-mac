@@ -322,7 +322,8 @@ enum Outlook {
             ?? "ol-\(Int(start.timeIntervalSince1970))-\(stableHash(title))"
         return CalEvent(id: id, title: title.isEmpty ? "Meeting" : title, start: start,
                         link: outlookLink(item["webLink"]), join: join,
-                        location: locationText.isEmpty ? nil : locationText, account: account)
+                        location: locationText.isEmpty ? nil : locationText, account: account,
+                        needsResponse: response == "notresponded")
     }
 
     /// Zoom from the meeting itself, then Zoom in the location, then Teams, then links in the body preview.

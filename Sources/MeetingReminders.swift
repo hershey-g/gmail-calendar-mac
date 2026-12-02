@@ -17,7 +17,13 @@ struct CalEvent {
     let join: URL?        // Zoom, Teams or Meet link
     let location: String?
     let account: String
+    /// An invitation you haven't answered yet (counts toward the calendar badge).
+    var needsResponse = false
 }
+
+/// How far ahead to look: reminders use the next 26 hours, the unanswered-invites badge the next 30 days.
+private let lookahead: TimeInterval = 30 * 24 * 3600
+private let reminderWindow: TimeInterval = 26 * 3600
 
 /// Google Calendar app: alerts 5 minutes before each meeting and again when it starts.
 /// Events come straight from each account's signed-in Calendar page (no macOS calendar accounts).
@@ -129,7 +135,7 @@ final class MeetingReminders {
         let keyDefault = "calendarAPIKey.\(pane.account.id)"
         let args: [String: Any] = [
             "timeMin": iso.string(from: now.addingTimeInterval(-60)),
-            "timeMax": iso.string(from: now.addingTimeInterval(26 * 3600)),
+            "timeMax": iso.string(from: now.addingTimeInterval(lookahead)),
             "cachedKey": UserDefaults.standard.string(forKey: keyDefault) ?? "",
         ]
         let raw: Any?
@@ -164,7 +170,9 @@ final class MeetingReminders {
         let type = item["eventType"] as? String ?? "default"
         guard type == "default" || type == "fromGmail" else { return nil }            // skip focus time, OOO, working location
         let attendees = item["attendees"] as? [[String: Any]] ?? []
-        if attendees.first(where: { $0["self"] as? Bool == true })?["responseStatus"] as? String == "declined" { return nil }
+        let mine = attendees.first(where: { $0["self"] as? Bool == true })
+        if mine?["responseStatus"] as? String == "declined" { return nil }
+        let needsResponse = mine?["responseStatus"] as? String == "needsAction" && mine?["organizer"] as? Bool != true
 
         var join: URL?
         if let conf = item["conferenceData"] as? [String: Any],
@@ -184,7 +192,7 @@ final class MeetingReminders {
         }
         let title = (item["summary"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Meeting"
         return CalEvent(id: item["id"] as? String ?? UUID().uuidString, title: title, start: when,
-                        link: link, join: join, location: location, account: account)
+                        link: link, join: join, location: location, account: account, needsResponse: needsResponse)
     }
 
     // MARK: Schedule
@@ -218,7 +226,7 @@ final class MeetingReminders {
             } else {
                 let now = Date()
                 switch await Outlook.events(in: pane.webView, from: now.addingTimeInterval(-60),
-                                            to: now.addingTimeInterval(26 * 3600), accountID: a.id) {
+                                            to: now.addingTimeInterval(lookahead), accountID: a.id) {
                 case .success(let l): result = .success(l)
                 case .failure(let e): result = .failure(FetchError(message: e.localizedDescription))
                 }
@@ -237,8 +245,11 @@ final class MeetingReminders {
         // Same invite on both accounts: one set of alerts.
         var seen = Set<String>()
         let now = Date()
-        let unique = events.sorted { ($0.join != nil ? 0 : 1) < ($1.join != nil ? 0 : 1) }
+        let upcoming = events.sorted { ($0.join != nil ? 0 : 1) < ($1.join != nil ? 0 : 1) }
             .filter { $0.start > now && seen.insert("\($0.title)|\($0.start.timeIntervalSince1970)").inserted }
+        // Unanswered invitations badge (only from accounts we heard from this round).
+        if !okAccounts.isEmpty { AppModel.shared.setPendingInvites(upcoming.filter(\.needsResponse).count) }
+        let unique = upcoming.filter { $0.start.timeIntervalSince(now) <= reminderWindow }
 
         var requests: [UNNotificationRequest] = []
         for e in unique {

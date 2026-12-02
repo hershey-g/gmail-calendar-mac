@@ -61,15 +61,22 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
 }
 
 enum AlertMode: String, Codable, CaseIterable, Identifiable {
-    case important, all, off
+    case primary, important, all, off
     var id: String { rawValue }
     func title(for provider: Provider) -> String {
         switch self {
+        case .primary: return provider.isMicrosoft ? "Focused only" : "Primary only"
         case .important: return provider.isMicrosoft ? "Focused only" : "Important only"
         case .all: return "All new mail"
         case .off: return "Off"
         }
     }
+    /// Outlook has one "Focused" filter, shown once.
+    static func options(for provider: Provider) -> [AlertMode] {
+        provider.isMicrosoft ? [.primary, .all, .off] : [.primary, .important, .all, .off]
+    }
+    /// Outlook treats Primary and Important the same: Focused inbox.
+    var isFiltered: Bool { self == .primary || self == .important }
 }
 
 struct Account: Codable, Identifiable, Hashable {
@@ -81,7 +88,7 @@ struct Account: Codable, Identifiable, Hashable {
     var provider: Provider
 
     init(id: String = UUID().uuidString, label: String, email: String, provider: Provider,
-         storeID: UUID = UUID(), alerts: AlertMode = .important) {
+         storeID: UUID = UUID(), alerts: AlertMode = .primary) {
         self.id = id; self.label = label; self.email = email; self.provider = provider
         self.storeID = storeID; self.alerts = alerts
     }
@@ -92,7 +99,7 @@ struct Account: Codable, Identifiable, Hashable {
         label = try c.decode(String.self, forKey: .label)
         email = try c.decode(String.self, forKey: .email)
         storeID = try c.decode(UUID.self, forKey: .storeID)
-        alerts = try c.decodeIfPresent(AlertMode.self, forKey: .alerts) ?? .important
+        alerts = try c.decodeIfPresent(AlertMode.self, forKey: .alerts) ?? .primary
         provider = try c.decodeIfPresent(Provider.self, forKey: .provider) ?? .google
     }
 
@@ -247,6 +254,8 @@ final class AppModel: ObservableObject {
     }
     /// Unread inbox count per account id.
     @Published private(set) var unread: [String: Int] = [:]
+    /// Calendar invitations not answered yet, across accounts.
+    @Published private(set) var pendingInvites = 0
     @Published private(set) var panes: [PaneKey: WebPane] = [:]
     private var cancellables = Set<AnyCancellable>()
 
@@ -351,6 +360,14 @@ final class AppModel: ObservableObject {
         guard unread[account] != n else { return }
         unread[account] = n
         refreshBadge()
+    }
+
+    func setPendingInvites(_ n: Int) {
+        guard pendingInvites != n else { return }
+        pendingInvites = n
+        // The calendar app's Dock icon shows it, even when closed (read by the Dock tile plug-in).
+        store.defaults.set(n, forKey: "pendingInvites")
+        if role == .calendar { NSApp.dockTile.badgeLabel = n > 0 ? "\(n)" : nil }
     }
 
     private func refreshBadge() {

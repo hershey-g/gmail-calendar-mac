@@ -63,6 +63,25 @@ make_icns() {  # $1 = mail|calendar|mailroom|dayroom
   iconutil -c icns "$set" -o "build/icons/$1.icns"
 }
 
+# Dock tile plug-in: keeps the calendar app's Dock icon on today's date (and its badge) while it's closed.
+dock_tile() {  # $1 app path, $2 bundle id, $3 icon style
+  local plug="$1/Contents/PlugIns/DateTile.docktileplugin"
+  mkdir -p "$plug/Contents/MacOS" "$plug/Contents/Resources"
+  local archs="-arch arm64"; [ $RELEASE = 1 ] && archs="-arch arm64 -arch x86_64"
+  clang -bundle -fobjc-arc -O2 -mmacosx-version-min=14.0 $archs -isysroot "$SDK" -framework Cocoa \
+    Tools/DateTile/DateTile.m -o "$plug/Contents/MacOS/DateTile"
+  sed -e "s/__ID__/$2/g" -e "s/__VERSION__/$VERSION/g" -e "s/__BUILD__/$BUILD/g" -e "s/__SUITE__/$SUITE/g" \
+    Tools/DateTile/Info.plist > "$plug/Contents/Info.plist"
+  build/obj/mkicon "$3-blank" "$plug/Contents/Resources/blank.png"
+  sips -z 512 512 "$plug/Contents/Resources/blank.png" >/dev/null
+  /usr/libexec/PlistBuddy -c "Add :NSDockTilePlugIn string DateTile.docktileplugin" "$1/Contents/Info.plist"
+  if [ -n "$APP_SIGN" ]; then
+    codesign --force --options runtime --timestamp --sign "$APP_SIGN" "$plug"
+  else
+    codesign --force --sign - "$plug"
+  fi
+}
+
 APP_SIGN=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)
 PKG_SIGN=$(security find-identity -v -p basic | sed -n 's/.*"\(Developer ID Installer:[^"]*\)".*/\1/p' | head -1)
 if [ $RELEASE = 1 ]; then
@@ -86,6 +105,7 @@ bundle() {  # role, then self: name exec id scheme icon, then sibling: name id s
       -e "s/__BUILD__/$BUILD/g" -e "s/__UPDATES__/$updates/g" -e "s/__ICON__/$icon/g" -e "s/__SEPARATE__/$SEPARATE/g" Resources/Info.plist > "$app/Contents/Info.plist"
   make_icns "$icon"
   cp "build/icons/$icon.icns" "$app/Contents/Resources/AppIcon.icns"
+  if [ "$svc" = calendar ]; then dock_tile "$app" "$id" "$icon"; fi
   if [ -n "$APP_SIGN" ]; then
     codesign --force --options runtime --timestamp --entitlements Resources/App.entitlements --sign "$APP_SIGN" "$app"
   else

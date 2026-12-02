@@ -100,7 +100,7 @@ enum IconArt {
 
     // MARK: Calendar: colored-header page. With a date, shows that day (used live in the Dock).
 
-    static func calendar(date: Date?, style: String = current) -> NSImage {
+    static func calendar(date: Date?, style: String = current, blank: Bool = false) -> NSImage {
         let p = calendarPalettes[style] ?? calendarPalettes["calendar"]!
         let blue = p.main, blueDeep = p.deep
         return image {
@@ -128,7 +128,7 @@ enum IconArt {
                 let day = String(Calendar.current.component(.day, from: date))
                 drawCentered(day, font: .systemFont(ofSize: 400, weight: .medium), color: ink,
                              center: NSPoint(x: 512, y: bodyCenter.y - 6), kern: -8)
-            } else {
+            } else if !blank {
                 // Generic month grid with one day picked out.
                 let size: CGFloat = 96, gap: CGFloat = 138
                 for row in 0..<3 {
