@@ -131,7 +131,8 @@ final class MailWatcher {
             let feed: (fullcount: Int?, entries: [FeedEntry])?
             switch mode {
             case .off: feed = nil
-            case .primary: feed = primary ?? (await fetch("/mail/u/0/feed/atom").flatMap(AtomFeed.parse))
+            case .primary:
+                if let primary { feed = primary } else { feed = await fetch("/mail/u/0/feed/atom").flatMap(AtomFeed.parse) }
             case .important: feed = await importantFeed()
             case .all: feed = await fetch("/mail/u/0/feed/atom").flatMap(AtomFeed.parse)
             }
