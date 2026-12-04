@@ -123,10 +123,12 @@ final class MailWatcher {
         if account.provider == .google {
             // Badge: unread in the Primary tab only (Gmail's "^smartlabel_personal" label).
             let primary = await fetch(primaryPath).flatMap(AtomFeed.parse)
-            if let n = primary?.fullcount {
+            // Gmail's own "Inbox (15)" title counts unread Primary conversations in the inbox (or the whole
+            // inbox when tabs are off). The Primary feed's count also includes archived mail, so it's the fallback.
+            if let n = Self.inboxCount(fromTitle: pane.webView.title) {
                 AppModel.shared.setUnread(n, for: accountID)
-            } else if let n = Self.inboxCount(fromTitle: pane.webView.title) {
-                AppModel.shared.setUnread(n, for: accountID)   // inbox tabs off: Primary is the whole inbox
+            } else if let n = primary?.fullcount {
+                AppModel.shared.setUnread(n, for: accountID)
             }
             let feed: (fullcount: Int?, entries: [FeedEntry])?
             switch mode {
