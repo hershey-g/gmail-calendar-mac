@@ -65,32 +65,39 @@ enum VerificationCodes {
 /// Finds a one-time code in an email's subject and first lines. Conservative: needs a code word nearby,
 /// and skips things that look like years, prices, times, dates or phone numbers.
 enum CodeFinder {
-    private static let keywords = [
-        "verification code", "verify", "verification", "one-time", "one time", "otp", "passcode", "security code",
-        "sign-in code", "sign in code", "login code", "log in code", "log-in code", "access code", "auth code",
-        "authentication", "confirmation code", "confirm", "2fa", "two-factor", "two factor", "code", "pin",
-        "código", "kod", "code de",
-    ]
+    /// Code words, matched as whole words: "pin" never matches "shipping", "code" never "barcode".
+    private static let keyword = try! NSRegularExpression(pattern:
+        #"\b(verification|verify|one[- ]time|otp|passcode|security code|sign[- ]?in code|log[- ]?in code|access code|auth(entication)? code|confirmation code|2fa|two[- ]factor|code|pin|código|kod)\b"#,
+        options: [.caseInsensitive])
+
+    private static let promo = try! NSRegularExpression(pattern:
+        #"\b(promo|promotion(al)?|coupon|discount|gift|referral|voucher|tracking|order|zip|postal)\s+(code|number|pin)\b|%\s*off\b"#, options: [.caseInsensitive])
+    private static let strong = try! NSRegularExpression(pattern:
+        #"\b(verification|verify|one[- ]time|otp|passcode|security code|sign[- ]?in|log[- ]?in|2fa|two[- ]factor|authenticat\w*)\b"#, options: [.caseInsensitive])
+
+    private static func keywordRanges(_ s: String) -> [NSRange] {
+        keyword.matches(in: s, range: NSRange(location: 0, length: (s as NSString).length)).map(\.range)
+    }
 
     static func find(subject: String, body: String) -> String? {
         let text = subject + "\n" + body
-        let lower = text.lowercased()
-        guard keywords.contains(where: { lower.contains($0) }) else { return nil }
+        guard !keywordRanges(text).isEmpty else { return nil }
+        // Marketing codes ("promo code SAVE20") aren't sign-in codes, unless the email also says it's one.
+        let r = NSRange(location: 0, length: (text as NSString).length)
+        if promo.firstMatch(in: text, range: r) != nil, strong.firstMatch(in: text, range: r) == nil { return nil }
         // Subject first: "123456 is your code", "Your code: 123456".
         if let c = candidates(in: subject).first { return c }
         let all = candidates(in: body)
         guard !all.isEmpty else { return nil }
         // Prefer the candidate closest after a code word.
         let ns = body as NSString
-        let lowBody = body.lowercased() as NSString
+        let words = keywordRanges(body)
         var best: (String, Int)?
         for c in all {
             let r = ns.range(of: c)
             guard r.location != NSNotFound else { continue }
-            for k in keywords {
-                let kr = lowBody.range(of: k, options: .backwards, range: NSRange(location: 0, length: r.location))
-                guard kr.location != NSNotFound else { continue }
-                let d = r.location - (kr.location + kr.length)
+            for k in words where k.location + k.length <= r.location {
+                let d = r.location - (k.location + k.length)
                 if d <= 80, best == nil || d < best!.1 { best = (c, d) }
             }
         }
