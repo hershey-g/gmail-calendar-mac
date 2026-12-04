@@ -176,6 +176,7 @@ struct GeneralSettings: View {
     @AppStorage("autoUpdate") private var autoUpdate = true
     @State private var checking = false
     @State private var notificationsOn = true
+    @State private var codesTick = 0
 
     var body: some View {
         Form {
@@ -188,6 +189,20 @@ struct GeneralSettings: View {
                         Spacer()
                         Button("Turn On…") { Notifs.openSettings() }
                     }
+                }
+            }
+            if AppRole.current == .mail {
+                Section {
+                    Picker("When an email has a sign-in code", selection: Binding(
+                        get: { VerificationCodes.mode }, set: { VerificationCodes.setMode($0); codesTick += 1 })) {
+                        ForEach(CodeMode.allCases) { Text($0.title).tag($0) }
+                    }
+                    .id(codesTick)
+                } header: {
+                    Text("Verification codes")
+                } footer: {
+                    Text("Works for every account and every inbox tab, even with alerts off. A copied code is cleared from the clipboard after 3 minutes.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             if AppRole.current == .mail && CalendarApp.isAvailable {

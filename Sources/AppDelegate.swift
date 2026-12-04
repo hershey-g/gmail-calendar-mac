@@ -478,6 +478,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         let link = (info["link"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
         let kind = info["kind"] as? String
         let action = response.actionIdentifier
+        if let code = info["code"] as? String {
+            // Sign-in code alert: Copy (or tapping it) copies the code, nothing else.
+            DispatchQueue.main.async { MainActor.assumeIsolated { VerificationCodes.copy(code) } }
+            completionHandler()
+            return
+        }
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 let model = AppModel.shared

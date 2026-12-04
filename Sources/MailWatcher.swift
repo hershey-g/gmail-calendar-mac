@@ -56,7 +56,7 @@ final class MailWatcher {
     private var account: Account? { AccountStore.shared.find(accountID) }
 
     func start() {
-        timer = Timer.scheduledTimer(withTimeInterval: 45, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true)   // short, so sign-in codes arrive quickly { [weak self] _ in
             MainActor.assumeIsolated { self?.trigger() }
         }
         // Gmail retitles the page "Inbox (13) - ..." whenever unread changes. That number is the badge.
@@ -120,6 +120,7 @@ final class MailWatcher {
 
         let mode = account.alerts
         var items: [Item]?
+        var codeIDs = Set<String>()
         if account.provider == .google {
             // Badge: unread in the Primary tab only (Gmail's "^smartlabel_personal" label).
             let primary = await fetch(primaryPath).flatMap(AtomFeed.parse)
@@ -130,13 +131,19 @@ final class MailWatcher {
             } else if let n = primary?.fullcount {
                 AppModel.shared.setUnread(n, for: accountID)
             }
+            // The whole inbox (every tab): sign-in codes often land in Updates, not Primary.
+            let inbox = await fetch("/mail/u/0/feed/atom").flatMap(AtomFeed.parse)
+            if let inbox {
+                codeIDs = scanForCodes(inbox.entries.map { Item(id: $0.id, sender: $0.author, subject: $0.subject,
+                                                                 preview: $0.summary, messageID: $0.messageID, link: nil) },
+                                       account: account)
+            }
             let feed: (fullcount: Int?, entries: [FeedEntry])?
             switch mode {
             case .off: feed = nil
-            case .primary:
-                if let primary { feed = primary } else { feed = await fetch("/mail/u/0/feed/atom").flatMap(AtomFeed.parse) }
+            case .primary: feed = primary ?? inbox
             case .important: feed = await importantFeed()
-            case .all: feed = await fetch("/mail/u/0/feed/atom").flatMap(AtomFeed.parse)
+            case .all: feed = inbox
             }
             items = feed?.entries.map { Item(id: $0.id, sender: $0.author, subject: $0.subject, preview: $0.summary,
                                              messageID: $0.messageID, link: nil) }
@@ -144,6 +151,10 @@ final class MailWatcher {
             if let n = await Outlook.unreadCount(in: pane.webView) { AppModel.shared.setUnread(n, for: accountID) }
             let list = await Outlook.recentUnread(in: pane.webView, max: 25)
             outlookListWorks = list != nil
+            if let list {
+                codeIDs = scanForCodes(list.map { Item(id: $0.id, sender: $0.sender, subject: $0.subject, preview: $0.preview,
+                                                       messageID: nil, link: $0.link) }, account: account)
+            }
             if mode != .off {
                 items = list?.filter { !mode.isFiltered || $0.important }.map {
                     Item(id: $0.id, sender: $0.sender, subject: $0.subject, preview: $0.preview, messageID: nil, link: $0.link)
@@ -165,10 +176,33 @@ final class MailWatcher {
         defer { UserDefaults.standard.set(Array(seen), forKey: key) }
         guard stored != nil else { seen = Set(ids); return }       // first run: learn what's there, don't spam
 
-        let fresh = items.filter { !seen.contains($0.id) }
+        let fresh = items.filter { !seen.contains($0.id) && !codeIDs.contains($0.id) }   // a code email already alerted
         seen.formUnion(ids)
         if seen.count > 500 { seen = Set(ids) }
         if !fresh.isEmpty { notify(fresh, account: account, mode: mode) }
+    }
+
+    /// New emails carrying a sign-in code: copied and alerted, whatever this account's alert setting.
+    /// Returns the ids of those emails so the normal new-mail alert skips them.
+    private func scanForCodes(_ items: [Item], account: Account) -> Set<String> {
+        let key = "seenCodes.\(accountID)"
+        let stored = UserDefaults.standard.stringArray(forKey: key)
+        let ids = items.map(\.id)
+        defer {
+            let now = Set(ids)
+            UserDefaults.standard.set(Array((ids + (stored ?? []).filter { !now.contains($0) }).prefix(300)), forKey: key)
+        }
+        guard let stored else { return [] }                       // first run: only mail that arrives from now on
+        let seen = Set(stored)
+        let tag = AppModel.shared.accounts.count > 1 ? account.label : nil
+        var hits = Set<String>()
+        for item in items where !seen.contains(item.id) {
+            if VerificationCodes.handle(sender: item.sender, subject: item.subject, preview: item.preview,
+                                        accountID: account.id, accountLabel: tag) {
+                hits.insert(item.id)
+            }
+        }
+        return hits
     }
 
     private func notify(_ entries: [Item], account: Account, mode: AlertMode) {

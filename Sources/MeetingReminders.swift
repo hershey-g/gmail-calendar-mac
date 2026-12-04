@@ -65,6 +65,7 @@ final class MeetingReminders {
             UNNotificationCategory(identifier: "meeting.teams", actions: [join("Join Teams")], intentIdentifiers: []),
             UNNotificationCategory(identifier: "meeting.meet", actions: [join("Join Meet")], intentIdentifiers: []),
             UNNotificationCategory(identifier: Self.plainCategory, actions: [], intentIdentifiers: []),
+            VerificationCodes.notificationCategory,
         ])
         timer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.trigger() }
