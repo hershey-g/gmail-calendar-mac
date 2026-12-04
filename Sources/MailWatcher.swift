@@ -56,7 +56,8 @@ final class MailWatcher {
     private var account: Account? { AccountStore.shared.find(accountID) }
 
     func start() {
-        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true)   // short, so sign-in codes arrive quickly { [weak self] _ in
+        // Every 20s, so sign-in codes arrive quickly.
+        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.trigger() }
         }
         // Gmail retitles the page "Inbox (13) - ..." whenever unread changes. That number is the badge.
